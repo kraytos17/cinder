@@ -114,6 +114,7 @@ func (c *Collector) AppendPrometheus(b []byte, g StoreGauges) []byte {
 	counter("cluster_dead_marked_total", c.DeadMarked.Load())
 	counter("cluster_alive_marked_total", c.AliveMarked.Load())
 	counter("cluster_refuted_self_rumors_total", c.RefutedRumors.Load())
+	counter("cluster_config_mismatch_total", c.ConfigMismatch.Load())
 	counter("cluster_rebalance_copies_total", c.RebalanceCopies.Load())
 	counter("cluster_rebalance_migrations_total", c.RebalanceMigrations.Load())
 	counter("cluster_rebalance_migration_failures_total", c.RebalanceMigFailures.Load())

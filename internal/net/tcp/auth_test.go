@@ -8,6 +8,7 @@ import (
 
 	"github.com/kraytos17/cinder/internal/auth"
 	"github.com/kraytos17/cinder/internal/client"
+	"github.com/kraytos17/cinder/internal/cluster"
 	"github.com/kraytos17/cinder/internal/net/protocol"
 	"github.com/kraytos17/cinder/internal/net/tcp"
 	"github.com/kraytos17/cinder/internal/netport"
@@ -334,6 +335,148 @@ func TestAuthRoleSplit(t *testing.T) {
 	}
 	if res := legacy.DispatchWithAuth(protocol.Request{Opcode: protocol.OpAdminCompact}, dataTok); res.Status != protocol.StatusOK {
 		t.Fatalf("legacy single-secret compact: %+v", res)
+	}
+}
+
+// TestClusterPingAndVersionedReadUnderClientSecret pins the inter-node
+// regression: failure-detector probes and quorum reads travel on the
+// cluster pool, which carries only a node token, so a client secret must
+// not deny PING/GET_VERSIONED to a valid node token. Data opcodes stay
+// bearer-only.
+func TestClusterPingAndVersionedReadUnderClientSecret(t *testing.T) {
+	fx := fixturesDir(t)
+	srv := tcp.NewServer(tcp.ServerConfig{NodeID: "node1", Store: store.NewLRUStore(1<<20, nil)})
+	if err := srv.ConfigureTLS(fx+"/server.pem", fx+"/server-key.pem", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.ConfigureCluster([]tcp.Peer{{ID: "node2", Host: "127.0.0.1", Port: 7002}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.ConfigureSecrets("shared-secret", "client-secret"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	selfTok := auth.NodeToken("shared-secret", "node1", now)
+	peerTok := auth.NodeToken("shared-secret", "node2", now)
+	strangerTok := auth.NodeToken("shared-secret", "nodeX", now)
+
+	// Probes and quorum reads from a node token must never be denied.
+	for _, tc := range []struct {
+		name string
+		req  protocol.Request
+		tok  []byte
+	}{
+		{"ping self", protocol.Request{Opcode: protocol.OpPing}, selfTok},
+		{"ping peer", protocol.Request{Opcode: protocol.OpPing}, peerTok},
+		{"versioned self", protocol.Request{Opcode: protocol.OpGetVersioned, Key: []byte("k")}, selfTok},
+		{"versioned peer", protocol.Request{Opcode: protocol.OpGetVersioned, Key: []byte("k")}, peerTok},
+	} {
+		if res := srv.DispatchWithAuth(tc.req, tc.tok); res.Status == protocol.StatusPermissionDenied {
+			t.Errorf("%s: node token denied", tc.name)
+		}
+	}
+
+	// Data opcodes still require the client bearer.
+	for _, op := range []protocol.Opcode{protocol.OpGet, protocol.OpSet} {
+		res := srv.DispatchWithAuth(protocol.Request{Opcode: op, Key: []byte("k"), Value: []byte("v")}, selfTok)
+		if res.Status != protocol.StatusPermissionDenied {
+			t.Errorf("opcode %d with node token: got %v, want PermissionDenied", op, res.Status)
+		}
+	}
+
+	// A token from an unknown id is denied even for probes.
+	if res := srv.DispatchWithAuth(protocol.Request{Opcode: protocol.OpPing}, strangerTok); res.Status != protocol.StatusPermissionDenied {
+		t.Errorf("ping unknown-id token: got %v, want PermissionDenied", res.Status)
+	}
+
+	// A member marked Dead can still answer probes, or two nodes that
+	// suspect each other would reject each other's probes forever.
+	srv.Table().MarkDead("node2")
+	if res := srv.DispatchWithAuth(protocol.Request{Opcode: protocol.OpPing}, peerTok); res.Status != protocol.StatusOK {
+		t.Errorf("ping dead peer token: got %v, want OK", res.Status)
+	}
+}
+
+// TestClusterLivenessUnderClientSecret runs the real two-node failure
+// detector and a quorum read over TLS with both secrets configured;
+// before the fix every probe was denied and peers went suspect.
+func TestClusterLivenessUnderClientSecret(t *testing.T) {
+	fx := fixturesDir(t)
+	tlsCfg, err := tlscfg.Client("", "", fx+"/ca.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{"node1", "node2"}
+	listeners := make(map[string]net.Listener, len(ids))
+	ports := make(map[string]int, len(ids))
+	for _, id := range ids {
+		l := listenTCP(t)
+		listeners[id] = l
+		ports[id] = l.Addr().(*net.TCPAddr).Port
+	}
+	nodes := make(map[string]*tcp.Server, len(ids))
+	mgrs := make(map[string]*repl.Manager, len(ids))
+	for _, id := range ids {
+		other := "node2"
+		if id == "node2" {
+			other = "node1"
+		}
+		st := store.NewLRUStore(1<<20, nil)
+		srv := tcp.NewServer(tcp.ServerConfig{NodeID: id, Port: netport.Port(ports[id]), Store: st})
+		peers := []tcp.Peer{{ID: other, Host: "127.0.0.1", Port: netport.Port(ports[other])}}
+		if err := srv.ConfigureCluster(peers); err != nil {
+			t.Fatal(err)
+		}
+		// TLS after cluster so the inter-node pool picks it up, as in
+		// the daemon wiring.
+		if err := srv.ConfigureTLS(fx+"/server.pem", fx+"/server-key.pem", ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := srv.ConfigureSecrets("shared-secret", "client-secret"); err != nil {
+			t.Fatal(err)
+		}
+		srv.SetProbeInterval(50 * time.Millisecond)
+		srv.SetSuspectTimeout(300 * time.Millisecond)
+		pool := client.NewPool([]client.NodeAddr{{ID: other, Host: "127.0.0.1", Port: netport.Port(ports[other])}}, 5*time.Second)
+		pool.SetTLS(tlsCfg)
+		pool.SetSecrets(client.Secrets{NodeID: id, Shared: "shared-secret"})
+		mgr := repl.NewManager(repl.Config{Local: st, Self: id, Transport: pool})
+		if err := srv.ConfigureReplication(2, repl.Async, mgr); err != nil {
+			t.Fatal(err)
+		}
+		go srv.Serve(listeners[id])
+		t.Cleanup(srv.Shutdown)
+		nodes[id] = srv
+		mgrs[id] = mgr
+	}
+
+	// Several probe rounds: neither side may suspect the other.
+	time.Sleep(time.Second)
+	for _, id := range ids {
+		other := "node2"
+		if id == "node2" {
+			other = "node1"
+		}
+		info, ok := nodes[id].Table().Get(other)
+		if !ok {
+			t.Fatalf("%s: peer %s missing from table", id, other)
+		}
+		if info.State != cluster.Alive {
+			t.Fatalf("%s: peer %s state %v, want Alive", id, other, info.State)
+		}
+	}
+
+	// A value stored only on node2 must come back through node1's
+	// quorum read, which votes via GET_VERSIONED over the cluster pool.
+	if err := nodes["node2"].Store().PutVersioned("qk", store.Entry{Value: []byte("v2"), Version: 42}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := mgrs["node1"].Read("qk", []string{"node2"}, 2, 0, 0)
+	if err != nil {
+		t.Fatalf("quorum read: %v", err)
+	}
+	if string(e.Value) != "v2" {
+		t.Fatalf("quorum read value %q, want v2", e.Value)
 	}
 }
 

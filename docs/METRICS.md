@@ -80,6 +80,7 @@ cumulative counter since process start.
 | `cinder_cluster_dead_marked_total` | counter | — | Members transitioned to dead |
 | `cinder_cluster_alive_marked_total` | counter | — | Members transitioned to alive |
 | `cinder_cluster_refuted_self_rumors_total` | counter | — | Stale self-rumors refuted with a higher incarnation |
+| `cinder_cluster_config_mismatch_total` | counter | — | Probe replies refused for cluster config fingerprint mismatch |
 | `cinder_cluster_rebalance_copies_total` | counter | — | Rebalance copy pushes sent |
 | `cinder_cluster_rebalance_migrations_total` | counter | — | Rebalance key migrations started |
 | `cinder_cluster_rebalance_migration_failures_total` | counter | — | Rebalance migrations failing on the primary send |

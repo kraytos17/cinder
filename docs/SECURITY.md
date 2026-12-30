@@ -35,11 +35,17 @@ rotation requires a coordinated restart.
   accepted for the current bucket plus prior buckets covering 30s and one
   boundary bucket. Receivers accept tokens minted by any alive peer, not
   just themselves.
-- Client traffic (`GET`, `SET`, `DEL`, `PING`, `GET_VERSIONED`,
-  `COUNTER_*`) and read-only admin (`ADMIN_INFO`, `ADMIN_CLUSTER`,
-  `ADMIN_RING`) require the static client token
-  `HMAC-SHA256(secret, "cinder-client-v1")` when any client secret is
-  configured, accepting the data or the admin bearer. Mutating admin
+- Client traffic (`GET`, `SET`, `DEL`, `COUNTER_*`) and read-only admin
+  (`ADMIN_INFO`, `ADMIN_CLUSTER`, `ADMIN_RING`) require the static client
+  token `HMAC-SHA256(secret, "cinder-client-v1")` when any client secret
+  is configured, accepting the data or the admin bearer. Two exceptions
+  also accept a node token, because they travel on the inter-node pool:
+  `PING` probes from any known member (so two nodes that suspect each
+  other can still recover) and `GET_VERSIONED` quorum votes from alive
+  or draining members. Every other client opcode remains bearer-only.
+  Setting a client or admin secret on a clustered node requires
+  `--shared-secret`: inter-node pools present only a node token, so
+  without one every probe and quorum read would be denied. Mutating admin
   (`ADMIN_COMPACT`, `ADMIN_CONFIG_RELOAD`, `ADMIN_SHUTDOWN`,
   `ADMIN_DRAIN`) requires the admin token when `--client-secret-admin`
   is set, else the client token, else the node token. Without an admin

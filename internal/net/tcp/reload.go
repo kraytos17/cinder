@@ -138,6 +138,18 @@ func (s *Server) Reload(rc ReloadableConfig) ([]string, error) {
 		if tlsCfg == nil {
 			return nil, errors.New("client/admin secrets require TLS")
 		}
+		// Cluster pools present only a node token; without a shared
+		// secret every probe and quorum read would be denied.
+		if rc.SharedSecret == "" {
+			s.ringMu.RLock()
+			peers := s.peers
+			s.ringMu.RUnlock()
+			for _, p := range peers {
+				if p.ID != s.nodeID {
+					return nil, errors.New("client/admin secret requires shared_secret in a cluster")
+				}
+			}
+		}
 	}
 
 	ms := toDurationMs(rc.GossipIntervalMs)

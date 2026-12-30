@@ -26,6 +26,7 @@ type daemonConfig struct {
 	EvictionPolicy        string `json:"eviction-policy"`
 	LogLevel              string `json:"log-level"`
 	ReplicationFactor     int    `json:"replication-factor"`
+	VNodes                int    `json:"vnodes"`
 	GossipIntervalMs      int    `json:"gossip-interval-ms"`
 	ProbeIntervalMs       int    `json:"ping-interval-ms"`
 	SuspectMs             int    `json:"suspect-timeout-ms"`
@@ -66,7 +67,7 @@ type daemonConfig struct {
 func defaultDaemonConfig() daemonConfig {
 	return daemonConfig{
 		Port: 7000, BindHost: "127.0.0.1", NodeID: "node1", Capacity: 67_108_864,
-		ReplicationFactor: 1, Consistency: "async", GossipIntervalMs: 1000,
+		ReplicationFactor: 1, VNodes: 150, Consistency: "async", GossipIntervalMs: 1000,
 		ProbeIntervalMs: 1000, SuspectMs: 3000, AEIntervalMs: 30000,
 		AEBuckets: 256, QuarantineIntervalMs: 10000, GRPCBind: "127.0.0.1",
 		MetricsBind: "127.0.0.1", SnapshotIntervalS: 60, MaxWALBytes: 64 << 20,
@@ -85,6 +86,7 @@ func (cfg daemonConfig) flags() []cli.Flag {
 		&cli.Uint64Flag{Name: "capacity", Value: cfg.Capacity, Usage: "store capacity in bytes"},
 		&cli.StringFlag{Name: "peers", Value: cfg.Peers, Usage: "comma-separated id@host:port cluster members"},
 		&cli.IntFlag{Name: "replication-factor", Value: cfg.ReplicationFactor, Usage: "replica count (1 = none)"},
+		&cli.IntFlag{Name: "vnodes", Value: cfg.VNodes, Usage: "virtual nodes per node on the hash ring (must match on every cluster member)"},
 		&cli.StringFlag{Name: "consistency", Value: cfg.Consistency, Usage: "write consistency: async|quorum"},
 		&cli.IntFlag{Name: "gossip-interval-ms", Value: cfg.GossipIntervalMs, Usage: "gossip round interval"},
 		&cli.IntFlag{Name: "ping-interval-ms", Value: cfg.ProbeIntervalMs, Usage: "failure-detector probe interval"},
@@ -160,6 +162,9 @@ func readDaemonConfigWithBase(cmd *cli.Command, base daemonConfig) daemonConfig 
 	}
 	if cmd.IsSet("replication-factor") {
 		cfg.ReplicationFactor = cmd.Int("replication-factor")
+	}
+	if cmd.IsSet("vnodes") {
+		cfg.VNodes = cmd.Int("vnodes")
 	}
 	if cmd.IsSet("consistency") {
 		cfg.Consistency = cmd.String("consistency")

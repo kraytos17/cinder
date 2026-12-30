@@ -38,7 +38,50 @@ func (s *Server) ConfigureRebalance(rf hashring.ReplicaCount, quarantine time.Du
 	s.shard = m
 	s.quarantineInterval = quarantine
 	s.shardMu.Unlock()
+	s.rebalanceRF.Store(int64(rf))
+	s.refreshClusterFingerprint()
 	return nil
+}
+
+// refreshClusterFingerprint recomputes this node's cluster config
+// fingerprint from the replication factor (replication config wins,
+// else rebalance config, else 1), vnode count, and AE bucket count,
+// and publishes it to the membership table, gossip, failure detector,
+// and PING replies. Called at the end of every Configure* that feeds
+// it; each lock is taken and released separately (replMu and ringMu
+// must not nest).
+func (s *Server) refreshClusterFingerprint() {
+	rf := 1
+	s.replMu.RLock()
+	replRF := s.rf
+	s.replMu.RUnlock()
+	if replRF >= 1 {
+		rf = int(replRF)
+	} else if v := s.rebalanceRF.Load(); v >= 1 {
+		rf = int(v)
+	}
+
+	var buckets uint32
+	s.aeMu.RLock()
+	if s.ae != nil {
+		buckets = s.ae.Buckets()
+	}
+
+	s.aeMu.RUnlock()
+	fp := cluster.ConfigFingerprint(rf, s.vnodes, int(buckets))
+	s.clusterFP.Store(fp)
+	s.ringMu.RLock()
+	table, gossip, fd := s.table, s.gossip, s.fd
+	s.ringMu.RUnlock()
+	if table != nil {
+		table.SetExpectedFingerprint(fp)
+	}
+	if gossip != nil {
+		gossip.SetFingerprint(fp)
+	}
+	if fd != nil {
+		fd.SetClusterFingerprint(fp)
+	}
 }
 
 // SetQuarantineInterval changes the rejoin warming window (tests use short
@@ -269,6 +312,7 @@ func (s *Server) ConfigureCluster(peers []Peer) error {
 	s.ringMu.Unlock()
 	table.OnChange(func() { s.rebuildRingFromTable() })
 	s.rebuildRingFromTable()
+	s.refreshClusterFingerprint()
 	return nil
 }
 

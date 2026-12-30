@@ -32,6 +32,9 @@ type FailureDetector struct {
 	state  map[string]*peerState
 	met    atomic.Pointer[metrics.Collector]
 	logger atomic.Pointer[zerolog.Logger]
+	// clusterFP is this node's expected cluster config fingerprint
+	// ("" until published). Probe replies carry the peer's.
+	clusterFP atomic.Value // string
 }
 
 type peerState struct {
@@ -53,8 +56,15 @@ func NewFailureDetector(clock func() time.Time, t Sender, table *MembershipTable
 
 	fd := &FailureDetector{clock: clock, transport: t, table: table, self: self, state: map[string]*peerState{}}
 	fd.timeout.Store(int64(suspectTimeout))
+	fd.clusterFP.Store("")
 	return fd
 }
+
+// SetClusterFingerprint publishes the expected cluster config
+// fingerprint probe replies are checked against. Empty disables the
+// check (standalone, or peers predating fingerprints, whose replies
+// carry no value and are accepted as before).
+func (f *FailureDetector) SetClusterFingerprint(fp string) { f.clusterFP.Store(fp) }
 
 // Start loads peers and rebuilds them on every membership change.
 func (f *FailureDetector) Start() {
@@ -158,10 +168,15 @@ func (f *FailureDetector) Tick() {
 	}
 
 	res, err := f.transport.Send(target, protocol.Request{Opcode: protocol.OpPing})
-	f.onProbeResult(target, err == nil && res.Status == protocol.StatusOK)
+	acked := err == nil && res.Status == protocol.StatusOK
+	fp := ""
+	if acked && res.HasValue {
+		fp = string(res.Value)
+	}
+	f.onProbeResult(target, acked, fp)
 }
 
-func (f *FailureDetector) onProbeResult(peer string, acked bool) {
+func (f *FailureDetector) onProbeResult(peer string, acked bool, fp string) {
 	f.mu.Lock()
 	st, ok := f.state[peer]
 	if !ok {
@@ -187,6 +202,20 @@ func (f *FailureDetector) onProbeResult(peer string, acked bool) {
 
 	f.mu.Unlock()
 	if acked {
+		want, _ := f.clusterFP.Load().(string)
+		if want != "" && fp != "" && fp != want {
+			// Reachable but running a different cluster config:
+			// refuse it (table holds it Dead; its gossip is
+			// ignored) instead of reviving it into the ring.
+			obs.IfPresent(&f.met, func(m *metrics.Collector) { m.ConfigMismatch.Add(1) })
+			f.table.SetMemberFingerprint(peer, fp)
+			f.table.MarkDead(peer)
+			return
+		}
+		if fp != "" {
+			f.table.SetMemberFingerprint(peer, fp)
+		}
+
 		info, _ := f.table.Get(peer)
 		f.table.MarkAlive(peer, info.Incarnation)
 		obs.IfPresent(&f.met, func(m *metrics.Collector) { m.ProbeReceived.Add(1) })

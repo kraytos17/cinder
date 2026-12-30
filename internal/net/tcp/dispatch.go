@@ -68,6 +68,10 @@ func classifyOpcode(op protocol.Opcode) opcodeClass {
 // During a rotation each class accepts the current or the previous secret.
 // Unconfigured auth is open. Node tokens are accepted for this server or
 // any alive member because a sender mints its token using its own node ID.
+// Two client-class opcodes also accept a node token, because they travel
+// on the inter-node pool: PING probes (from any known member, so mutual
+// suspicion cannot latch) and GET_VERSIONED quorum votes (from alive or
+// draining members, like replication traffic).
 func (s *Server) checkAuth(op protocol.Opcode, token []byte) bool {
 	s.authMu.RLock()
 	shared, sharedPrev := s.sharedSecret, s.sharedSecretPrev
@@ -108,8 +112,22 @@ func (s *Server) checkAuth(op protocol.Opcode, token []byte) bool {
 		return true
 	default: // classClient
 		if clientSecret != "" || clientPrev != "" || adminSecret != "" || adminPrev != "" {
-			return auth.VerifyClientToken(clientSecret, token) || auth.VerifyClientToken(clientPrev, token) ||
-				auth.VerifyClientToken(adminSecret, token) || auth.VerifyClientToken(adminPrev, token)
+			if auth.VerifyClientToken(clientSecret, token) || auth.VerifyClientToken(clientPrev, token) ||
+				auth.VerifyClientToken(adminSecret, token) || auth.VerifyClientToken(adminPrev, token) {
+				return true
+			}
+			if (shared != "" || sharedPrev != "") && len(token) == protocol.AuthTokenLen {
+				secrets := []string{shared, sharedPrev}
+				switch op {
+				case protocol.OpPing:
+					return s.verifyNodeTokenAnyMember(secrets, token, now)
+				case protocol.OpGetVersioned:
+					return s.verifyNodeTokenAnyOf(secrets, token, now)
+				default:
+					// Every other client opcode stays bearer-only.
+				}
+			}
+			return false
 		}
 		return true
 	}
@@ -129,8 +147,20 @@ func isMutatingAdmin(op protocol.Opcode) bool {
 }
 
 // verifyNodeTokenAnyOf accepts a token minted under any of the given
-// secrets (current or previous during a rotation), skipping empties.
+// secrets (current or previous during a rotation), skipping empties, when
+// minted by this server or by an alive or draining member.
 func (s *Server) verifyNodeTokenAnyOf(secrets []string, token []byte, now time.Time) bool {
+	return s.verifyNodeToken(secrets, token, now, false)
+}
+
+// verifyNodeTokenAnyMember is verifyNodeTokenAnyOf without the liveness
+// filter: any known member may authenticate. Probes use it so a peer this
+// node has marked suspect or dead can still answer and recover.
+func (s *Server) verifyNodeTokenAnyMember(secrets []string, token []byte, now time.Time) bool {
+	return s.verifyNodeToken(secrets, token, now, true)
+}
+
+func (s *Server) verifyNodeToken(secrets []string, token []byte, now time.Time, anyMember bool) bool {
 	for _, shared := range secrets {
 		if shared == "" {
 			continue
@@ -146,7 +176,7 @@ func (s *Server) verifyNodeTokenAnyOf(secrets []string, token []byte, now time.T
 	if table == nil {
 		return false
 	}
-	return table.MatchAliveID(s.nodeID, func(id string) bool {
+	match := func(id string) bool {
 		for _, shared := range secrets {
 			if shared == "" {
 				continue
@@ -156,7 +186,11 @@ func (s *Server) verifyNodeTokenAnyOf(secrets []string, token []byte, now time.T
 			}
 		}
 		return false
-	})
+	}
+	if anyMember {
+		return table.MatchMemberID(s.nodeID, match)
+	}
+	return table.MatchAliveID(s.nodeID, match)
 }
 
 func (s *Server) DeleteNoRedirect(key string) protocol.Response {
@@ -446,6 +480,13 @@ func (s *Server) dispatchInner(req protocol.Request, authToken []byte) protocol.
 	}
 	switch req.Opcode {
 	case protocol.OpPing:
+		// The reply value carries this node's cluster config
+		// fingerprint so failure detectors can refuse mismatched
+		// members. Pre-fingerprint peers answer with no value and
+		// are accepted as before.
+		if fp, ok := s.clusterFP.Load().(string); ok && fp != "" {
+			return protocol.Response{Status: protocol.StatusOK, Value: []byte(fp), HasValue: true}
+		}
 		return protocol.Response{Status: protocol.StatusOK}
 	case protocol.OpGet:
 		return s.handleGet(req)

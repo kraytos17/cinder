@@ -71,9 +71,12 @@ depending on which flags are set.
   COUNTER_ANTI_ENTROPY) must include a node token:
   `HMAC-SHA256(shared_secret, node_id + ":" + unix_seconds/10)`, truncated
   to 10-second windows for clock-skew tolerance. When `client_shared_secret`
-  is configured, client opcodes (GET, GET_VERSIONED, SET, DEL, PING,
-  COUNTER_ADJUST, COUNTER_GET) and ADMIN_* must instead include a client token:
-  `HMAC-SHA256(client_shared_secret, "cinder-client-v1")`. The wire field
+  is configured, client opcodes (GET, SET, DEL, COUNTER_ADJUST, COUNTER_GET)
+  and ADMIN_* must instead include a client token:
+  `HMAC-SHA256(client_shared_secret, "cinder-client-v1")`. Two exceptions
+  travel on the inter-node pool instead: PING probes also accept a node
+  token from any known member, and GET_VERSIONED quorum votes also accept
+  a node token from an alive or draining member. The wire field
   carries exactly one token; the opcode class selects which secret is
   verified. When secrets are not configured for an opcode class, the field is
   omitted and no authentication is performed for that class.
@@ -103,8 +106,8 @@ the former on writes, replication uses the latter.
 | 1 | `GET` | `key` set; no `ttl`/`expires_at`; `value` empty |
 | 2 | `SET` | `key` + `value` set; `ttl_ms` set for a relative TTL; `version`/`writer_node_hash` optionally carry LWW metadata |
 | 3 | `DEL` | `key` set |
-| 4 | `PING` | all fields empty/zero |
-| 5 | `GOSSIP` | membership view in `value` — `;`-delimited `id@host:port:state:incarnation` entries, e.g. `node1@127.0.0.1:7000:alive:3;node2@127.0.0.1:7001:dead:7`; `key` empty |
+| 4 | `PING` | request: all fields empty/zero; response `value` = cluster config fingerprint (hex) when the server publishes one, empty for pre-fingerprint peers |
+| 5 | `GOSSIP` | membership view in `value` — `;`-delimited `id@host:port:state:incarnation` entries, e.g. `node1@127.0.0.1:7000:alive:3;node2@127.0.0.1:7001:dead:7`, optionally followed by one `cfg:<fingerprint>` trailer entry (skipped by older parsers); `key` empty |
 | 6 | `REPLICATE` | `key` + `value` set; `expires_at_ms` set when the primary computed an absolute expiry; `version` + `writer_node_hash` carry LWW metadata; `tombstone` flag set for versioned deletes (value empty) |
 | 7 | `HINT` | same layout as `REPLICATE` (tombstone flag included) |
 | 8 | `GET_VERSIONED` | `key` set; response carries `version` + `writer_node_hash` for LWW comparison (quorum reads, read repair) plus a `tombstone` flag when the key is deleted (no value) |

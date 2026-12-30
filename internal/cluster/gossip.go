@@ -37,6 +37,10 @@ type GossipManager struct {
 	peers  []string
 	met    atomic.Pointer[metrics.Collector]
 	logger atomic.Pointer[zerolog.Logger]
+	// fingerprint is this node's cluster config fingerprint, sent as
+	// a trailer on every view ("" until published; "" views stay
+	// byte-identical to the frozen format).
+	fingerprint atomic.Value // string
 }
 
 // NewGossipManager builds a gossip manager; Start loads peers and wires
@@ -45,7 +49,19 @@ func NewGossipManager(clock func() time.Time, t Sender, table *MembershipTable, 
 	if clock == nil {
 		clock = time.Now
 	}
-	return &GossipManager{clock: clock, transport: t, table: table, self: self, interval: interval}
+
+	g := &GossipManager{clock: clock, transport: t, table: table, self: self, interval: interval}
+	g.fingerprint.Store("")
+	return g
+}
+
+// SetFingerprint publishes this node's cluster config fingerprint for
+// the gossip trailer.
+func (g *GossipManager) SetFingerprint(fp string) { g.fingerprint.Store(fp) }
+
+func (g *GossipManager) encodeView() []byte {
+	fp, _ := g.fingerprint.Load().(string)
+	return []byte(EncodeViewWithFingerprint(g.table.Snapshot(), fp))
 }
 
 // Start loads peers and rebuilds them on every membership change.
@@ -96,7 +112,7 @@ func (g *GossipManager) Tick() {
 		e.Str("target", target).Msg("gossip")
 	}
 
-	req := protocol.Request{Opcode: protocol.OpGossip, Key: nil, Value: []byte(EncodeView(g.table.Snapshot()))}
+	req := protocol.Request{Opcode: protocol.OpGossip, Key: nil, Value: g.encodeView()}
 	g.transport.Send(target, req)
 }
 
@@ -106,6 +122,16 @@ func (g *GossipManager) Tick() {
 func (g *GossipManager) HandleMessage(from string, value []byte) {
 	if e := g.log().Debug(); e != nil {
 		e.Str("from", from).Int("bytes", len(value)).Msg("gossip received")
+	}
+	// A sender advertising a different cluster config fingerprint is
+	// refused wholesale: its view would seat mismatched members.
+	if fp := ViewFingerprint(string(value)); fp != "" {
+		if want := g.table.ExpectedFingerprint(); want != "" && fp != want {
+			if e := g.log().Debug(); e != nil {
+				e.Str("from", from).Str("fingerprint", fp).Str("expected", want).Msg("gossip dropped: config fingerprint mismatch")
+			}
+			return
+		}
 	}
 	g.table.ApplyRumors(DecodeView(string(value)))
 }
@@ -118,7 +144,7 @@ func (g *GossipManager) Leave() {
 	targets := slices.Clone(g.peers)
 	g.mu.Unlock()
 	g.log().Info().Msg("leaving cluster")
-	req := protocol.Request{Opcode: protocol.OpGossip, Value: []byte(EncodeView(g.table.Snapshot()))}
+	req := protocol.Request{Opcode: protocol.OpGossip, Value: g.encodeView()}
 	for _, peer := range targets {
 		g.transport.Send(peer, req)
 	}

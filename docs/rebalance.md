@@ -603,6 +603,7 @@ gossip starts.
 | `--capacity` | `67108864` | Per-node store capacity in bytes |
 | `--peers` | (empty) | Cluster members, comma-separated `id@host:port` |
 | `--replication-factor` | `1` | Copies per key (`1` = none) |
+| `--vnodes` | `150` | Virtual nodes per node on the hash ring; must match on every cluster member (enforced by config fingerprint) |
 | `--consistency` | `async` | Write consistency: `async` or `quorum` |
 | `--gossip-interval-ms` | `1000` | Membership gossip dissemination interval |
 | `--ping-interval-ms` | `1000` | Failure-detector ping interval |

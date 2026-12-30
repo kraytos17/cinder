@@ -41,6 +41,8 @@ func (s *Server) ConfigureReplication(rf hashring.ReplicaCount, mode repl.Mode, 
 		m.SetMetrics(s.met)
 		m.SetLogger(s.log())
 	}
+
+	s.refreshClusterFingerprint()
 	return nil
 }
 
@@ -340,6 +342,7 @@ func (s *Server) ConfigureAntiEntropy(numBuckets uint32, fetchBytes int) {
 	s.aeMu.Lock()
 	s.ae = m
 	s.aeMu.Unlock()
+	s.refreshClusterFingerprint()
 }
 
 // SetAntiEntropyInterval changes the AE round period.

@@ -62,6 +62,19 @@ func validateDaemonConfig(cfg daemonConfig) (validatedConfig, []error) {
 
 	out.gossipTimeout = gossipTimeout
 	fail(validateGRPCTLS(cfg.GRPCPort, cfg.TLS, cfg.ClientSecret, cfg.ClientAdminSecret, cfg.ClientSecretPrev, cfg.ClientAdminSecretPrev))
+	// Inter-node pools present only a node token, never a client bearer:
+	// without --shared-secret every clustered probe and quorum read is
+	// denied. Client auth in a cluster therefore requires the node secret.
+	if cfg.SharedSecret == "" &&
+		(cfg.ClientSecret != "" || cfg.ClientAdminSecret != "" || cfg.ClientSecretPrev != "" || cfg.ClientAdminSecretPrev != "") {
+		for _, p := range peerList {
+			if p.ID != cfg.NodeID {
+				errs = append(errs, errors.New("--client-shared-secret/--client-secret-admin requires --shared-secret in a cluster"))
+				break
+			}
+		}
+	}
+
 	errs = append(errs, validateTLSOptions(cfg)...)
 	replicaCount, err := hashring.NewReplicaCount(cfg.ReplicationFactor)
 	if err != nil {
@@ -93,8 +106,8 @@ func validateDaemonConfig(cfg daemonConfig) (validatedConfig, []error) {
 	if cfg.MaxConnections < 1 {
 		errs = append(errs, errors.New("--max-connections must be positive"))
 	}
-	if cfg.MaxConnections < 1 {
-		errs = append(errs, errors.New("--max-connections must be positive"))
+	if cfg.VNodes < 1 {
+		errs = append(errs, errors.New("--vnodes must be positive"))
 	}
 	if _, _, err := persist.ParseFsyncPolicy(cfg.FsyncPolicy); err != nil {
 		errs = append(errs, err)

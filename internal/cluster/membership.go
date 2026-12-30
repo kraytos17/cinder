@@ -56,6 +56,10 @@ type NodeInfo struct {
 	State       NodeState
 	Incarnation uint64
 	JoinedAt    time.Time
+	// ConfigFP is the member's cluster config fingerprint as learned
+	// from its probe replies. Local-only like JoinedAt: it never rides
+	// the gossip wire format, whose node entries are frozen.
+	ConfigFP string
 }
 
 var nopLogger = log.Nop()
@@ -71,6 +75,10 @@ type MembershipTable struct {
 	clock  func() time.Time
 	met    atomic.Pointer[metrics.Collector]
 	logger atomic.Pointer[zerolog.Logger]
+	// expectedFP is this node's cluster config fingerprint ("" until
+	// the server publishes one). Members whose learned fingerprint
+	// differs are refused: held Dead and their rumors ignored.
+	expectedFP string
 }
 
 // SetMetrics installs the observability collector; nil disables metrics.
@@ -175,6 +183,11 @@ func (t *MembershipTable) ApplyRumors(rumors []NodeInfo) {
 // every earlier update in the same message.
 func (t *MembershipTable) applyRumorLocked(rumor NodeInfo) bool {
 	local, ok := t.nodes[rumor.ID]
+	if ok && rumor.ID != t.self && t.fingerprintMismatchLocked(local) {
+		// Refused member: a mismatched config flagging itself alive
+		// must not re-enter the ring, however often it gossips.
+		return false
+	}
 	if !ok {
 		if rumor.State != Alive {
 			return false
@@ -342,10 +355,11 @@ func (t *MembershipTable) MarkLeaving(id string) {
 
 // MarkAlive flags id alive at incarnation; recovering nodes restart their
 // quarantine window. Already-alive at >= incarnation is a no-op.
+// Members with a mismatched config fingerprint stay refused.
 func (t *MembershipTable) MarkAlive(id string, incarnation uint64) {
 	t.mu.Lock()
 	n, ok := t.nodes[id]
-	if !ok {
+	if !ok || (id != t.self && t.fingerprintMismatchLocked(n)) {
 		t.mu.Unlock()
 		return
 	}
@@ -362,6 +376,77 @@ func (t *MembershipTable) MarkAlive(id string, incarnation uint64) {
 	t.mu.Unlock()
 	obs.IfPresent(&t.met, func(m *metrics.Collector) { m.AliveMarked.Add(1) })
 	t.fire()
+}
+
+// fingerprintMismatchLocked reports whether n's learned fingerprint
+// conflicts with the expected one. Caller holds t.mu.
+func (t *MembershipTable) fingerprintMismatchLocked(n *NodeInfo) bool {
+	return n.ConfigFP != "" && t.expectedFP != "" && n.ConfigFP != t.expectedFP
+}
+
+// SetExpectedFingerprint publishes this node's cluster config
+// fingerprint. Members already known to carry a different one are
+// marked Dead; later rumors from them are ignored. Empty unsets.
+func (t *MembershipTable) SetExpectedFingerprint(fp string) {
+	t.mu.Lock()
+	if t.expectedFP == fp {
+		t.mu.Unlock()
+		return
+	}
+
+	t.expectedFP = fp
+	changed := false
+	for id, n := range t.nodes {
+		if id != t.self && t.fingerprintMismatchLocked(n) && n.State != Dead {
+			n.State = Dead
+			changed = true
+		}
+	}
+
+	t.mu.Unlock()
+	if changed {
+		t.fire()
+	}
+}
+
+// ExpectedFingerprint returns the fingerprint set via
+// SetExpectedFingerprint, or "" when none was published.
+func (t *MembershipTable) ExpectedFingerprint() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.expectedFP
+}
+
+// SetMemberFingerprint records the fingerprint id reported (learned
+// on its probe replies). A mismatch against the expected fingerprint
+// marks the member Dead and refuses its rumors until a matching
+// fingerprint is reported. Reports changed.
+func (t *MembershipTable) SetMemberFingerprint(id, fp string) bool {
+	t.mu.Lock()
+	n, ok := t.nodes[id]
+	if !ok || id == t.self {
+		t.mu.Unlock()
+		return false
+	}
+
+	changed := n.ConfigFP != fp
+	n.ConfigFP = fp
+	mismatch := t.fingerprintMismatchLocked(n)
+	if mismatch && n.State != Dead {
+		n.State = Dead
+		changed = true
+	}
+
+	expected := t.expectedFP
+	t.mu.Unlock()
+	if changed && mismatch {
+		t.log().Warn().Str("node", id).Str("fingerprint", fp).Str("expected", expected).
+			Msg("cluster config fingerprint mismatch; refusing member")
+	}
+	if changed {
+		t.fire()
+	}
+	return changed
 }
 
 // Get returns a copy of one member, or false when unknown.
@@ -387,6 +472,25 @@ func (t *MembershipTable) MatchAliveID(self string, match func(id string) bool) 
 		// carry node tokens, and rejecting them would stall a drain
 		// under shared-secret auth.
 		if id == self || (n.State != Alive && n.State != Leaving) {
+			continue
+		}
+		if match(id) {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchMemberID reports whether any known member other than self
+// satisfies match, whatever its state, without building a snapshot.
+// Probe authentication uses it: a member suspected or marked dead on
+// this side must still be able to answer a ping, or both sides would
+// keep rejecting each other's probes and never recover.
+func (t *MembershipTable) MatchMemberID(self string, match func(id string) bool) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for id := range t.nodes {
+		if id == self {
 			continue
 		}
 		if match(id) {

@@ -175,6 +175,12 @@ type Server struct {
 	repl   *repl.Manager
 	rf     hashring.ReplicaCount
 	mode   repl.Mode
+	// rebalanceRF remembers the RF ConfigureRebalance was given, for
+	// the cluster fingerprint when replication is not configured
+	// (RF=1 clusters). clusterFP holds the published fingerprint
+	// string ("" via a nil Load until first refresh).
+	rebalanceRF atomic.Int64
+	clusterFP   atomic.Value // string
 	// replPool mirrors peer addresses into a pool-backed replication
 	// transport so quorum fan-out can dial members that joined
 	// after startup. Atomic: set under replMu, read under ringMu, and

@@ -132,13 +132,14 @@ type Collector struct {
 	CounterAERepaired            atomic.Uint64
 	TombstoneResurrectionBlocked atomic.Uint64
 
-	GossipRounds  atomic.Uint64
-	ProbeSent     atomic.Uint64
-	ProbeReceived atomic.Uint64
-	SuspectMarked atomic.Uint64
-	DeadMarked    atomic.Uint64
-	AliveMarked   atomic.Uint64
-	RefutedRumors atomic.Uint64
+	GossipRounds   atomic.Uint64
+	ProbeSent      atomic.Uint64
+	ProbeReceived  atomic.Uint64
+	SuspectMarked  atomic.Uint64
+	DeadMarked     atomic.Uint64
+	AliveMarked    atomic.Uint64
+	RefutedRumors  atomic.Uint64
+	ConfigMismatch atomic.Uint64
 
 	RebalanceCopies       atomic.Uint64
 	RebalanceMigrations   atomic.Uint64
