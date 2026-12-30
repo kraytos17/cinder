@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kraytos17/cinder/internal/auth"
+	"github.com/kraytos17/cinder/internal/counter"
 	"github.com/kraytos17/cinder/internal/net/protocol"
 )
 
@@ -37,6 +38,10 @@ type Client struct {
 	payloadBuf []byte
 	encodeBuf  []byte
 	secrets    Secrets
+	// hello caches the capability handshake result (nil until first
+	// Capabilities call); guarded by mu.
+	hello     *protocol.HelloInfo
+	helloDone bool
 }
 
 // Secrets carries the credentials a client presents: the static client
@@ -191,7 +196,12 @@ func (c *Client) Do(req protocol.Request) (protocol.Response, error) {
 		}
 		frame = frame[n:]
 	}
+	return c.readResponseLocked()
+}
 
+// readResponseLocked reads one response frame. Caller holds c.mu and
+// has set the deadline.
+func (c *Client) readResponseLocked() (protocol.Response, error) {
 	// Fixed-size header on the stack: no per-RPC alloc (see the server
 	// read loop for the same pattern).
 	var header [protocol.FrameHeaderSize]byte
@@ -315,12 +325,45 @@ func (c *Client) CounterAdjust(key string, delta uint64, decrement bool) (protoc
 	return c.Do(protocol.Request{Opcode: protocol.OpCounterAdjust, Key: []byte(key), CounterDelta: delta, CounterDecrement: decrement})
 }
 
-// CounterAdjustResult is the additive, result-bearing form of CounterAdjust:
-// on success Value contains the signed post-adjust int64 in big-endian form.
-// Unlike CounterAdjust followed by CounterGet, the returned value is atomic
-// with this mutation at the owner.
+// CounterAdjustResult is the result-bearing form of CounterAdjust: on
+// success the response Value holds the signed post-adjust int64. When
+// the server lacks the capability it falls back to OpCounterAdjust
+// plus a CounterGet readback (not atomic with the mutation, unlike
+// the additive opcode at the owner).
 func (c *Client) CounterAdjustResult(key string, delta uint64, decrement bool) (protocol.Response, error) {
-	return c.Do(protocol.Request{Opcode: protocol.OpCounterAdjustResult, Key: []byte(key), CounterDelta: delta, CounterDecrement: decrement})
+	if c.Capabilities().Features.Has(protocol.FeatureCounterAdjustResult) {
+		return c.Do(protocol.Request{Opcode: protocol.OpCounterAdjustResult, Key: []byte(key), CounterDelta: delta, CounterDecrement: decrement})
+	}
+
+	res, err := c.AdjustLegacy(key, delta, decrement)
+	if err != nil || res.Status != protocol.StatusOK {
+		return res, err
+	}
+
+	get, err := c.CounterGet(key)
+	if err != nil {
+		return protocol.Response{}, err
+	}
+	if get.Status != protocol.StatusOK {
+		return get, nil
+	}
+
+	st, err := counter.DecodePNCounter(get.Value)
+	if err != nil {
+		return protocol.Response{}, err
+	}
+
+	var body [8]byte
+	binary.BigEndian.PutUint64(body[:], uint64(st.Value()))
+	res.Value = body[:]
+	res.HasValue = true
+	return res, nil
+}
+
+// AdjustLegacy is plain OpCounterAdjust (no result), exported for the
+// cluster fallback path.
+func (c *Client) AdjustLegacy(key string, delta uint64, decrement bool) (protocol.Response, error) {
+	return c.CounterAdjust(key, delta, decrement)
 }
 
 // CounterGet fetches key's serialized PN-counter state (decode with

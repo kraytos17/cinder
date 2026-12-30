@@ -31,6 +31,12 @@ const (
 	opCounterIncr  operation = "counter-incr"
 	opCounterDecr  operation = "counter-decr"
 	opCounterGet   operation = "counter-get"
+	opSetNX        operation = "setnx"
+	opCAS          operation = "cas"
+	opExpire       operation = "expire"
+	opPersist      operation = "persist"
+	opTTL          operation = "ttl"
+	opScan         operation = "scan"
 )
 
 func statusString(s protocol.Status) string {
@@ -57,6 +63,8 @@ func statusString(s protocol.Status) string {
 		return "(permission denied)"
 	case protocol.StatusCorruptData:
 		return "(corrupt data)"
+	case protocol.StatusPreconditionFailed:
+		return "(precondition failed)"
 	default:
 		return "(unknown)"
 	}
@@ -108,6 +116,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 			{Name: string(opCounterIncr), Usage: "increment a counter", Action: cliCommandAction(opCounterIncr, trailingTTL, stdout, stderr)},
 			{Name: string(opCounterDecr), Usage: "decrement a counter", Action: cliCommandAction(opCounterDecr, trailingTTL, stdout, stderr)},
 			{Name: string(opCounterGet), Usage: "read a counter", Action: cliCommandAction(opCounterGet, trailingTTL, stdout, stderr)},
+			{Name: string(opSetNX), Usage: "set only if absent", Action: cliCommandAction(opSetNX, trailingTTL, stdout, stderr)},
+			{Name: string(opCAS), Usage: "set only if version matches (cas key value version [writer])", Action: cliCommandAction(opCAS, trailingTTL, stdout, stderr)},
+			{Name: string(opExpire), Usage: "set a key TTL in ms", Action: cliCommandAction(opExpire, trailingTTL, stdout, stderr)},
+			{Name: string(opPersist), Usage: "remove a key TTL", Action: cliCommandAction(opPersist, trailingTTL, stdout, stderr)},
+			{Name: string(opTTL), Usage: "show remaining TTL in ms (-1 = none)", Action: cliCommandAction(opTTL, trailingTTL, stdout, stderr)},
+			{Name: string(opScan), Usage: "list keys with prefix (node-local)", Action: cliCommandAction(opScan, trailingTTL, stdout, stderr)},
 		},
 		Action: func(_ context.Context, cmd *cli.Command) error {
 			if cmd.NArg() > 0 {
@@ -119,7 +133,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 				return nil
 			}
 
-			fmt.Fprintln(stderr, "error: command required: get|set|del|ping|info|cluster|ring|mget|mset|get-versioned|counter-incr|counter-decr|counter-get")
+			fmt.Fprintln(stderr, "error: command required: get|set|del|ping|info|cluster|ring|mget|mset|get-versioned|counter-incr|counter-decr|counter-get|setnx|cas|expire|persist|ttl|scan")
 			return cli.Exit("", 2)
 		},
 	}

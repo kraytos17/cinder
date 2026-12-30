@@ -10,6 +10,7 @@ import (
 
 	"github.com/kraytos17/cinder/internal/hashring"
 	"github.com/kraytos17/cinder/internal/log"
+	"github.com/kraytos17/cinder/internal/net/protocol"
 	"github.com/kraytos17/cinder/internal/net/tcp"
 	"github.com/kraytos17/cinder/internal/persist"
 	"github.com/kraytos17/cinder/internal/repl"
@@ -113,6 +114,15 @@ func validateDaemonConfig(cfg daemonConfig) (validatedConfig, []error) {
 	}
 	if cfg.VNodes < 1 {
 		errs = append(errs, errors.New("--vnodes must be positive"))
+	}
+	if cfg.MaxFrameBytes < 1 || uint32(cfg.MaxFrameBytes) > protocol.MaxPayloadSize {
+		errs = append(errs, errors.New("--max-frame-bytes must be in [1, protocol max]"))
+	}
+	if cfg.MaxKeyBytes < 0 {
+		errs = append(errs, errors.New("--max-key-bytes must be >= 0"))
+	}
+	if cfg.MaxValueBytes < 0 {
+		errs = append(errs, errors.New("--max-value-bytes must be >= 0"))
 	}
 	if _, _, err := persist.ParseFsyncPolicy(cfg.FsyncPolicy); err != nil {
 		errs = append(errs, err)

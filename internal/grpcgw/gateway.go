@@ -201,24 +201,59 @@ func (s *service) MultiGet(ctx context.Context, req *gen.MultiGetRequest) (*gen.
 }
 
 func (s *service) MultiSet(ctx context.Context, req *gen.MultiSetRequest) (*gen.MultiSetResponse, error) {
-	if _, err := s.checkAuth(ctx); err != nil {
+	tok, err := s.checkAuth(ctx)
+	if err != nil {
 		return &gen.MultiSetResponse{}, err
 	}
 
 	out := &gen.MultiSetResponse{}
 	self := s.node.ID()
+	// Route through the TCP dispatch path so replication, size
+	// limits, and the bootstrap fence apply exactly as for OpSet.
+	// OpMultiSet carries one TTL for the batch; mixed per-entry TTLs
+	// fall back to per-entry OpSet dispatches.
+	sameTTL := true
+
+	var batchTTL time.Duration
+	for i, setReq := range req.GetRequests() {
+		ttl := time.Duration(setReq.GetTtlMs()) * time.Millisecond
+		if i == 0 {
+			batchTTL = ttl
+		} else if ttl != batchTTL {
+			sameTTL = false
+		}
+	}
+	if sameTTL && len(req.GetRequests()) > 0 {
+		kvs := make([]protocol.KeyValue, len(req.GetRequests()))
+		for i, setReq := range req.GetRequests() {
+			kvs[i] = protocol.KeyValue{Key: []byte(setReq.GetKey()), Value: []byte(setReq.GetValue())}
+		}
+		res := s.node.DispatchWithAuth(protocol.Request{
+			Opcode: protocol.OpMultiSet, Value: protocol.EncodeKVList(kvs), TTL: batchTTL,
+		}, tok)
+
+		statuses, derr := protocol.DecodeStatusList(res.Value)
+		if res.Status != protocol.StatusOK || derr != nil || len(statuses) != len(kvs) {
+			for range kvs {
+				out.Responses = append(out.Responses, &gen.SetResponse{Status: toProtoStatus(res.Status)})
+			}
+			return out, nil
+		}
+		for _, st := range statuses {
+			out.Responses = append(out.Responses, &gen.SetResponse{Status: toProtoStatus(st)})
+		}
+		return out, nil
+	}
 	for _, setReq := range req.GetRequests() {
 		r := &gen.SetResponse{}
 		if s.node.OwnerOf(setReq.GetKey()) != self {
 			r.Status = gen.StatusCode_STATUS_CODE_NOT_READY
 		} else {
-			var err error
-			if setReq.GetTtlMs() > 0 {
-				err = s.node.Store().PutWithTTL(setReq.GetKey(), []byte(setReq.GetValue()), time.Duration(setReq.GetTtlMs())*time.Millisecond)
-			} else {
-				err = s.node.Store().Put(setReq.GetKey(), []byte(setReq.GetValue()))
-			}
-			r.Status = toProtoStatus(tcp.StatusOf(err))
+			res := s.node.DispatchWithAuth(protocol.Request{
+				Opcode: protocol.OpSet, Key: []byte(setReq.GetKey()), Value: []byte(setReq.GetValue()),
+				TTL: time.Duration(setReq.GetTtlMs()) * time.Millisecond,
+			}, tok)
+			r.Status = toProtoStatus(res.Status)
 		}
 		out.Responses = append(out.Responses, r)
 	}

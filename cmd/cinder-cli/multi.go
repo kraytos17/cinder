@@ -21,17 +21,18 @@ func runMultiGet(dial func() (*client.Client, error),
 	}
 
 	defer c.Close()
+	items, err := c.MultiGet(keys)
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+
 	failed := false
-	for _, k := range keys {
-		res, err := c.Do(protocol.Request{Opcode: protocol.OpGet, Key: []byte(k)})
-		switch {
-		case err != nil:
-			fmt.Fprintf(stdout, "%s: %s\n", k, err)
-			failed = true
-		case res.HasValue:
-			fmt.Fprintf(stdout, "%s: %s\n", k, res.Value)
-		default:
-			fmt.Fprintf(stdout, "%s: %s\n", k, statusString(res.Status))
+	for i, k := range keys {
+		if items[i].Status == protocol.StatusOK {
+			fmt.Fprintf(stdout, "%s: %s\n", k, items[i].Value)
+		} else {
+			fmt.Fprintf(stdout, "%s: %s\n", k, statusString(items[i].Status))
 			failed = true
 		}
 	}
@@ -55,6 +56,33 @@ func runMultiSet(
 	}
 
 	defer c.Close()
+	if ttlMs == 0 {
+		kvs := make([]client.KV, len(keys))
+		for i := range keys {
+			kvs[i] = client.KV{Key: keys[i], Value: []byte(values[i])}
+		}
+
+		statuses, err := c.MultiSet(kvs)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+
+		failed := false
+		for i, st := range statuses {
+			if st == protocol.StatusOK {
+				fmt.Fprintf(stdout, "%s: OK\n", keys[i])
+			} else {
+				fmt.Fprintf(stdout, "%s: %s\n", keys[i], statusString(st))
+				failed = true
+			}
+		}
+		if failed {
+			return 1
+		}
+		return 0
+	}
+
 	failed := false
 	for i := range keys {
 		req := protocol.Request{Opcode: protocol.OpSet, Key: []byte(keys[i]), Value: []byte(values[i])}

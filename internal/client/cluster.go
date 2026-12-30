@@ -2,6 +2,7 @@ package client
 
 import (
 	"crypto/tls"
+	"encoding/binary"
 	"encoding/json/v2"
 	"math"
 	"math/rand/v2"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kraytos17/cinder/internal/counter"
 	"github.com/kraytos17/cinder/internal/hashring"
 	"github.com/kraytos17/cinder/internal/net/protocol"
 )
@@ -413,11 +415,39 @@ func (c *Cluster) CounterAdjust(key string, delta uint64, decrement bool) (proto
 	return c.sendToOwner(key, protocol.Request{Opcode: protocol.OpCounterAdjust, Key: []byte(key), CounterDelta: delta, CounterDecrement: decrement}, false)
 }
 
-// CounterAdjustResult is the owner-routed atomic-result form of
-// CounterAdjust. On success Value contains the signed post-adjust int64 in
-// big-endian form; see protocol.DecodeCounterAdjustResult.
+// CounterAdjustResult is the owner-routed result-bearing form of
+// CounterAdjust. When the owner advertises the capability it uses
+// OpCounterAdjustResult (atomic at the owner); otherwise it falls
+// back to OpCounterAdjust plus a CounterGet readback.
 func (c *Cluster) CounterAdjustResult(key string, delta uint64, decrement bool) (protocol.Response, error) {
-	return c.sendToOwner(key, protocol.Request{Opcode: protocol.OpCounterAdjustResult, Key: []byte(key), CounterDelta: delta, CounterDecrement: decrement}, false)
+	owner := c.preferredNode(key)
+	if caps, err := c.pool.Capabilities(owner); err == nil && caps.Features.Has(protocol.FeatureCounterAdjustResult) {
+		return c.sendToOwner(key, protocol.Request{Opcode: protocol.OpCounterAdjustResult, Key: []byte(key), CounterDelta: delta, CounterDecrement: decrement}, false)
+	}
+
+	res, err := c.CounterAdjust(key, delta, decrement)
+	if err != nil || res.Status != protocol.StatusOK {
+		return res, err
+	}
+
+	get, err := c.CounterGet(key)
+	if err != nil {
+		return protocol.Response{}, err
+	}
+	if get.Status != protocol.StatusOK {
+		return get, nil
+	}
+
+	st, err := counter.DecodePNCounter(get.Value)
+	if err != nil {
+		return protocol.Response{}, err
+	}
+
+	var body [8]byte
+	binary.BigEndian.PutUint64(body[:], uint64(st.Value()))
+	res.Value = body[:]
+	res.HasValue = true
+	return res, nil
 }
 
 // CounterGet fetches key's PN-counter state via the owner (served from any
@@ -429,4 +459,167 @@ func (c *Cluster) CounterGet(key string) (protocol.Response, error) {
 // Ping pings a specific node by id (no routing).
 func (c *Cluster) Ping(node string) (protocol.Response, error) {
 	return c.pool.Send(node, protocol.Request{Opcode: protocol.OpPing})
+}
+
+// groupByOwner partitions indexes by preferred ring owner.
+func (c *Cluster) groupByOwner(keys []string) map[string][]int {
+	groups := make(map[string][]int)
+	for i, k := range keys {
+		n := c.preferredNode(k)
+		groups[n] = append(groups[n], i)
+	}
+	return groups
+}
+
+// MultiGet fetches keys partitioned by ring owner: one OpMultiGet per
+// owner when advertised, per-key Get fallback for legacy owners and
+// for keys the batch could not serve. Results align with keys.
+func (c *Cluster) MultiGet(keys []string) ([]protocol.MultiGetItem, error) {
+	items := make([]protocol.MultiGetItem, len(keys))
+	for node, idxs := range c.groupByOwner(keys) {
+		pending := idxs
+		if caps, err := c.pool.Capabilities(node); err == nil && caps.Features.Has(protocol.FeatureMultiKey) {
+			encoded := make([][]byte, len(idxs))
+			for j, i := range idxs {
+				encoded[j] = []byte(keys[i])
+			}
+
+			res, err := c.pool.Send(node, protocol.Request{Opcode: protocol.OpMultiGet, Value: protocol.EncodeKeyList(encoded)})
+			if err == nil && res.Status == protocol.StatusOK {
+				if decoded, derr := protocol.DecodeMultiGetResult(res.Value); derr == nil && len(decoded) == len(idxs) {
+					pending = pending[:0]
+					for j, i := range idxs {
+						if decoded[j].Status == protocol.StatusNotReady {
+							pending = append(pending, i)
+							continue
+						}
+						items[i] = decoded[j]
+					}
+				}
+			}
+		}
+		for _, i := range pending {
+			res, err := c.Get(keys[i])
+			if err != nil {
+				return nil, err
+			}
+			items[i] = protocol.MultiGetItem{Status: res.Status, Value: res.Value}
+		}
+	}
+	return items, nil
+}
+
+// MultiSet stores pairs partitioned by ring owner with per-key
+// statuses; legacy owners and unserved keys fall back to per-key Set.
+func (c *Cluster) MultiSet(kvs []KV) ([]protocol.Status, error) {
+	statuses := make([]protocol.Status, len(kvs))
+	keys := make([]string, len(kvs))
+	for i, kv := range kvs {
+		keys[i] = kv.Key
+	}
+	for node, idxs := range c.groupByOwner(keys) {
+		pending := idxs
+		if caps, err := c.pool.Capabilities(node); err == nil && caps.Features.Has(protocol.FeatureMultiKey) {
+			encoded := make([]protocol.KeyValue, len(idxs))
+			for j, i := range idxs {
+				encoded[j] = protocol.KeyValue{Key: []byte(kvs[i].Key), Value: kvs[i].Value}
+			}
+
+			res, err := c.pool.Send(node, protocol.Request{Opcode: protocol.OpMultiSet, Value: protocol.EncodeKVList(encoded)})
+			if err == nil && res.Status == protocol.StatusOK {
+				if decoded, derr := protocol.DecodeStatusList(res.Value); derr == nil && len(decoded) == len(idxs) {
+					pending = pending[:0]
+					for j, i := range idxs {
+						if decoded[j] == protocol.StatusNotReady {
+							pending = append(pending, i)
+							continue
+						}
+						statuses[i] = decoded[j]
+					}
+				}
+			}
+		}
+		for _, i := range pending {
+			res, err := c.Set(kvs[i].Key, kvs[i].Value)
+			if err != nil {
+				return nil, err
+			}
+			statuses[i] = res.Status
+		}
+	}
+	return statuses, nil
+}
+
+// MultiDel deletes keys partitioned by ring owner with per-key
+// statuses; legacy owners and unserved keys fall back to per-key Del.
+func (c *Cluster) MultiDel(keys []string) ([]protocol.Status, error) {
+	statuses := make([]protocol.Status, len(keys))
+	for node, idxs := range c.groupByOwner(keys) {
+		pending := idxs
+		if caps, err := c.pool.Capabilities(node); err == nil && caps.Features.Has(protocol.FeatureMultiKey) {
+			encoded := make([][]byte, len(idxs))
+			for j, i := range idxs {
+				encoded[j] = []byte(keys[i])
+			}
+
+			res, err := c.pool.Send(node, protocol.Request{Opcode: protocol.OpMultiDel, Value: protocol.EncodeKeyList(encoded)})
+			if err == nil && res.Status == protocol.StatusOK {
+				if decoded, derr := protocol.DecodeStatusList(res.Value); derr == nil && len(decoded) == len(idxs) {
+					pending = pending[:0]
+					for j, i := range idxs {
+						if decoded[j] == protocol.StatusNotReady {
+							pending = append(pending, i)
+							continue
+						}
+						statuses[i] = decoded[j]
+					}
+				}
+			}
+		}
+		for _, i := range pending {
+			res, err := c.Del(keys[i])
+			if err != nil {
+				return nil, err
+			}
+			statuses[i] = res.Status
+		}
+	}
+	return statuses, nil
+}
+
+// ScanAll enumerates every live key with prefix across all known
+// nodes: it pages each node's local scan to exhaustion, dedups
+// (replicas share keys under RF>1), and returns keys sorted. Cost is
+// O(cluster size); use Client.Scan for one node's page.
+func (c *Cluster) ScanAll(prefix string) ([]string, error) {
+	seen := make(map[string]bool)
+	for node := range c.addrs {
+		cl, err := c.pool.connFor(node)
+		if err != nil {
+			continue // unreachable node: its keys surface from replicas
+		}
+
+		cursor := ""
+		for {
+			next, keys, err := cl.Scan(cursor, prefix, protocol.MaxBatchKeys)
+			if err != nil {
+				break
+			}
+			for _, k := range keys {
+				seen[string(k)] = true
+			}
+			if len(next) == 0 {
+				break
+			}
+			cursor = string(next)
+		}
+	}
+
+	out := make([]string, 0, len(seen))
+	for k := range seen {
+		out = append(out, k)
+	}
+
+	slices.Sort(out)
+	return out, nil
 }

@@ -79,3 +79,119 @@ func runSingle(
 	fmt.Fprintln(stdout, statusString(res.Status))
 	return 0
 }
+
+// runSetIfVersion runs setnx (version==0 && writer==0) or cas.
+func runSetIfVersion(
+	dial func() (*client.Client, error),
+	key, value string, version, writer uint64, ttlMs int,
+	stdout, stderr io.Writer,
+) int {
+	c, err := dial()
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+
+	defer c.Close()
+	res, err := c.SetIfVersion(key, []byte(value), version, writer, time.Duration(ttlMs)*time.Millisecond)
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+
+	fmt.Fprintln(stdout, statusString(res.Status))
+	if res.Status == protocol.StatusOK {
+		fmt.Fprintln(stdout, "version:", res.Version)
+		fmt.Fprintln(stdout, "writer:", res.WriterNodeHash)
+		return 0
+	}
+	if res.Status == protocol.StatusPreconditionFailed {
+		return 1
+	}
+	return 0
+}
+
+// runExpirePersist sets (ttlMs >= 0) or clears (ttlMs < 0) a key TTL.
+func runExpirePersist(
+	dial func() (*client.Client, error),
+	key string, ttlMs int,
+	stdout, stderr io.Writer,
+) int {
+	c, err := dial()
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+
+	defer c.Close()
+	var res protocol.Response
+	if ttlMs < 0 {
+		res, err = c.Persist(key)
+	} else {
+		res, err = c.Expire(key, time.Duration(ttlMs)*time.Millisecond)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+
+	fmt.Fprintln(stdout, statusString(res.Status))
+	return 0
+}
+
+// runTTL prints the remaining TTL in milliseconds.
+func runTTL(
+	dial func() (*client.Client, error),
+	key string,
+	stdout, stderr io.Writer,
+) int {
+	c, err := dial()
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+
+	defer c.Close()
+	remaining, status, err := c.TTL(key)
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+	if status != protocol.StatusOK {
+		fmt.Fprintln(stdout, statusString(status))
+		return 0
+	}
+
+	fmt.Fprintln(stdout, remaining)
+	return 0
+}
+
+// runScan pages through node-local keys with the prefix.
+func runScan(
+	dial func() (*client.Client, error),
+	prefix string,
+	stdout, stderr io.Writer,
+) int {
+	c, err := dial()
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+
+	defer c.Close()
+	cursor := ""
+	for {
+		next, keys, err := c.Scan(cursor, prefix, 100)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		for _, k := range keys {
+			fmt.Fprintln(stdout, string(k))
+		}
+		if len(next) == 0 {
+			return 0
+		}
+		cursor = string(next)
+	}
+}

@@ -120,6 +120,16 @@ func (p *Pool) SetSecrets(s Secrets) {
 	}
 }
 
+// Capabilities returns the cached OpHello handshake for node's pooled
+// connection, fetching it on first use.
+func (p *Pool) Capabilities(node string) (protocol.HelloInfo, error) {
+	c, err := p.connFor(node)
+	if err != nil {
+		return protocol.HelloInfo{}, err
+	}
+	return c.Capabilities(), nil
+}
+
 // Send delivers one request to node, dialing on first use. A transport
 // error drops the connection and surfaces the error; the caller owns
 // retry policy.

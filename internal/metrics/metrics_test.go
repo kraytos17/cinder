@@ -32,6 +32,15 @@ func TestOpNames(t *testing.T) {
 		protocol.OpCounterMerge:        "counter_merge",
 		protocol.OpCounterGet:          "counter_get",
 		protocol.OpCounterAntiEntropy:  "counter_anti_entropy",
+		protocol.OpHello:               "hello",
+		protocol.OpMultiGet:            "multi_get",
+		protocol.OpMultiSet:            "multi_set",
+		protocol.OpMultiDel:            "multi_del",
+		protocol.OpSetIfVersion:        "set_if_version",
+		protocol.OpExpire:              "expire",
+		protocol.OpTTL:                 "ttl",
+		protocol.OpPersist:             "persist",
+		protocol.OpScan:                "scan",
 	}
 	for op, want := range cases {
 		if got := OpName(op); got != want {

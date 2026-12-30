@@ -132,6 +132,10 @@ func (f *Stores) Send(node string, req protocol.Request) (protocol.Response, err
 			res.ExpiresAt = e.Expiry
 		}
 		return res, nil
+	case protocol.OpCounterMerge:
+		// The fake KV store has no counter state; count the send and
+		// acknowledge the merge (idempotent by construction).
+		return protocol.Response{Status: protocol.StatusOK}, nil
 	default:
 		return protocol.Response{Status: protocol.StatusNotSupported}, nil
 	}

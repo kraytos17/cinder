@@ -67,13 +67,31 @@ func OpName(op protocol.Opcode) string {
 		return "counter_anti_entropy"
 	case protocol.OpCounterAdjustResult:
 		return "counter_adjust_result"
+	case protocol.OpHello:
+		return "hello"
+	case protocol.OpMultiGet:
+		return "multi_get"
+	case protocol.OpMultiSet:
+		return "multi_set"
+	case protocol.OpMultiDel:
+		return "multi_del"
+	case protocol.OpSetIfVersion:
+		return "set_if_version"
+	case protocol.OpExpire:
+		return "expire"
+	case protocol.OpTTL:
+		return "ttl"
+	case protocol.OpPersist:
+		return "persist"
+	case protocol.OpScan:
+		return "scan"
 	default:
 		return "unknown"
 	}
 }
 
 // maxOpcode is the highest assigned wire opcode; index 0 is unused.
-const maxOpcode = 22
+const maxOpcode = 31
 
 func opIndex(op protocol.Opcode) (int, bool) {
 	if op >= 1 && op <= maxOpcode {

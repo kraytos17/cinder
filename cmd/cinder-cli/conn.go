@@ -123,6 +123,63 @@ func executeCommand(op operation, conn connectionOptions, args []string, ttlMs i
 			delta = parsed
 		}
 		return codeError(runCounterAdjust(dial, args[0], delta, op == opCounterDecr, stdout, stderr))
+	case opSetNX:
+		if len(args) < 2 {
+			fmt.Fprintln(stderr, "error: setnx requires key and value")
+			return exitWithCode(2)
+		}
+		return codeError(runSetIfVersion(dial, args[0], args[1], 0, 0, ttlMs, stdout, stderr))
+	case opCAS:
+		if len(args) < 3 {
+			fmt.Fprintln(stderr, "error: cas requires key, value and version")
+			return exitWithCode(2)
+		}
+
+		version, err := strconv.ParseUint(args[2], 10, 64)
+		if err != nil {
+			fmt.Fprintln(stderr, "error: invalid version")
+			return exitWithCode(2)
+		}
+
+		var writer uint64
+		if len(args) > 3 {
+			writer, err = strconv.ParseUint(args[3], 10, 64)
+			if err != nil {
+				fmt.Fprintln(stderr, "error: invalid writer")
+				return exitWithCode(2)
+			}
+		}
+		return codeError(runSetIfVersion(dial, args[0], args[1], version, writer, ttlMs, stdout, stderr))
+	case opExpire:
+		if len(args) < 2 {
+			fmt.Fprintln(stderr, "error: expire requires key and ttl-ms")
+			return exitWithCode(2)
+		}
+
+		expiryMs, err := strconv.Atoi(args[1])
+		if err != nil || expiryMs < 0 {
+			fmt.Fprintln(stderr, "error: invalid ttl-ms")
+			return exitWithCode(2)
+		}
+		return codeError(runExpirePersist(dial, args[0], expiryMs, stdout, stderr))
+	case opPersist:
+		if len(args) == 0 {
+			fmt.Fprintln(stderr, "error: persist requires a key")
+			return exitWithCode(2)
+		}
+		return codeError(runExpirePersist(dial, args[0], -1, stdout, stderr))
+	case opTTL:
+		if len(args) == 0 {
+			fmt.Fprintln(stderr, "error: ttl requires a key")
+			return exitWithCode(2)
+		}
+		return codeError(runTTL(dial, args[0], stdout, stderr))
+	case opScan:
+		prefix := ""
+		if len(args) > 0 {
+			prefix = args[0]
+		}
+		return codeError(runScan(dial, prefix, stdout, stderr))
 	case opCounterGet:
 		if len(args) == 0 {
 			fmt.Fprintln(stderr, "error: counter-get requires a key")

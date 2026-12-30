@@ -1065,8 +1065,16 @@ func TestInteropOversizedCloses(t *testing.T) {
 		big := make([]byte, 0, len(hdr)+(2<<20))
 		big = append(big, hdr...)
 		big = append(big, make([]byte, 2<<20)...)
-		if _, err := c.Raw(big); err == nil {
-			t.Fatalf("[%s] oversized frame must close the connection", name)
+		frame, err := c.Raw(big)
+		if err == nil {
+			// Phase 6 Go servers answer the header refusal with
+			// InvalidArgument before closing; pre-Phase-6 servers
+			// (and C++) close silently. Either is a refusal.
+			res, derr := protocol.DecodeResponse(frame[protocol.FrameHeaderSize:])
+			if derr != nil || res.Status != protocol.StatusInvalidArgument {
+				t.Fatalf("[%s] oversized reply = %v err=%v, want InvalidArgument frame then close", name, res, derr)
+			}
+			return
 		}
 	})
 }

@@ -119,7 +119,7 @@ func (s *Server) checkAuth(op protocol.Opcode, token []byte) bool {
 			if (shared != "" || sharedPrev != "") && len(token) == protocol.AuthTokenLen {
 				secrets := []string{shared, sharedPrev}
 				switch op {
-				case protocol.OpPing:
+				case protocol.OpPing, protocol.OpHello:
 					return s.verifyNodeTokenAnyMember(secrets, token, now)
 				case protocol.OpGetVersioned:
 					return s.verifyNodeTokenAnyOf(secrets, token, now)
@@ -291,8 +291,17 @@ func (s *Server) handle(c net.Conn) {
 		}
 
 		payloadLen := binary.BigEndian.Uint32(header[3:7])
-		if payloadLen > protocol.MaxPayloadSize || uint64(payloadLen)+protocol.FrameHeaderSize > connBufferSize {
-			return // oversized payload: close the connection
+		if payloadLen > protocol.MaxPayloadSize {
+			return // beyond the protocol ceiling: close silently
+		}
+		if payloadLen > s.maxFrameBytes {
+			// Over the configured frame limit: answer InvalidArgument
+			// by header (payload unread) and close deliberately.
+			if out, err := protocol.EncodeResponse(protocol.Response{Status: protocol.StatusInvalidArgument}); err == nil {
+				_ = c.SetWriteDeadline(time.Now().Add(s.currentWriteTimeout()))
+				_ = writeAll(c, out)
+			}
+			return
 		}
 		if cap(payloadBuf) > maxReusePayload {
 			payloadBuf = nil
@@ -478,6 +487,18 @@ func (s *Server) dispatchInner(req protocol.Request, authToken []byte) protocol.
 		}
 		return protocol.Response{Status: protocol.StatusPermissionDenied}
 	}
+	if s.maxKeyBytes > 0 && uint32(len(req.Key)) > s.maxKeyBytes {
+		return protocol.Response{Status: protocol.StatusInvalidArgument}
+	}
+	if s.maxValueBytes > 0 && uint32(len(req.Value)) > s.maxValueBytes {
+		switch req.Opcode {
+		case protocol.OpSet, protocol.OpReplicate, protocol.OpHint, protocol.OpSetIfVersion:
+			return protocol.Response{Status: protocol.StatusInvalidArgument}
+		default:
+			// Remaining opcodes carry no user value to cap here;
+			// MultiSet entries are checked per-key in its handler.
+		}
+	}
 	// Tombstone-resurrection fence: a member that revived after an
 	// absence longer than this node's tombstone grace may carry
 	// pre-delete values whose tombstones have been collected here.
@@ -487,7 +508,14 @@ func (s *Server) dispatchInner(req protocol.Request, authToken []byte) protocol.
 	switch req.Opcode {
 	case protocol.OpReplicate, protocol.OpHint, protocol.OpAntiEntropySync,
 		protocol.OpCounterMerge, protocol.OpCounterAntiEntropy, protocol.OpGetVersioned:
-		if s.peerRequiresBootstrap(req.AuthenticatedNode) {
+		peer := req.AuthenticatedNode
+		if peer == "" {
+			// GET_VERSIONED travels as a client opcode, so the loop
+			// never attributed its sender; resolve node-token
+			// senders here (fenced opcodes only, off the hot path).
+			peer = s.resolveNodeTokenID(authToken)
+		}
+		if s.peerRequiresBootstrap(peer) {
 			s.met.TombstoneResurrectionBlocked.Add(1)
 			return protocol.Response{Status: protocol.StatusNotReady}
 		}
@@ -496,6 +524,24 @@ func (s *Server) dispatchInner(req protocol.Request, authToken []byte) protocol.
 		// may still perform (digest pull, gossip, probes).
 	}
 	switch req.Opcode {
+	case protocol.OpHello:
+		return s.handleHello(req)
+	case protocol.OpMultiGet:
+		return s.handleMultiGet(req)
+	case protocol.OpMultiSet:
+		return s.handleMultiSet(req)
+	case protocol.OpMultiDel:
+		return s.handleMultiDel(req)
+	case protocol.OpSetIfVersion:
+		return s.handleSetIfVersion(req)
+	case protocol.OpExpire:
+		return s.handleExpire(req)
+	case protocol.OpTTL:
+		return s.handleTTL(req)
+	case protocol.OpPersist:
+		return s.handlePersist(req)
+	case protocol.OpScan:
+		return s.handleScan(req)
 	case protocol.OpPing:
 		// The reply value carries this node's cluster config
 		// fingerprint so failure detectors can refuse mismatched

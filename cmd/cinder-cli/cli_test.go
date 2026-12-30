@@ -354,3 +354,68 @@ func TestCliCounterBadArgs(t *testing.T) {
 		t.Fatal("cget without key must fail")
 	}
 }
+
+func TestCliPhase6Commands(t *testing.T) {
+	addr, _ := testServer(t)
+	out, errOut, code := runCLI(t, addr, "setnx", "ck", "v1")
+	if code != 0 || !strings.Contains(out, "OK") {
+		t.Fatalf("setnx: out=%q err=%q code=%d", out, errOut, code)
+	}
+	out, _, code = runCLI(t, addr, "setnx", "ck", "v2")
+	if code == 0 || !strings.Contains(out, "precondition") {
+		t.Fatalf("second setnx must fail precondition: out=%q code=%d", out, code)
+	}
+	// CAS with the stamp from get-versioned.
+	out, _, code = runCLI(t, addr, "get-versioned", "ck")
+	if code != 0 {
+		t.Fatalf("get-versioned: code=%d out=%q", code, out)
+	}
+	var version, writer string
+	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
+		if v, ok := strings.CutPrefix(line, "version: "); ok {
+			version = v
+		}
+		if w, ok := strings.CutPrefix(line, "writer: "); ok {
+			writer = w
+		}
+	}
+	out, _, code = runCLI(t, addr, "cas", "ck", "v2", version, writer)
+	if code != 0 || !strings.Contains(out, "OK") {
+		t.Fatalf("cas: out=%q code=%d", out, code)
+	}
+	out, _, code = runCLI(t, addr, "cas", "ck", "v3", version, writer)
+	if code == 0 {
+		t.Fatalf("stale cas must fail: out=%q", out)
+	}
+	// TTL ops.
+	if _, _, code := runCLI(t, addr, "set", "tk", "tv"); code != 0 {
+		t.Fatalf("seed tk")
+	}
+	out, _, code = runCLI(t, addr, "expire", "tk", "60000")
+	if code != 0 || !strings.Contains(out, "OK") {
+		t.Fatalf("expire: out=%q code=%d", out, code)
+	}
+	out, _, code = runCLI(t, addr, "ttl", "tk")
+	if code != 0 || strings.TrimSpace(out) == "-1" || strings.TrimSpace(out) == "0" {
+		t.Fatalf("ttl: out=%q code=%d", out, code)
+	}
+	out, _, code = runCLI(t, addr, "persist", "tk")
+	if code != 0 || !strings.Contains(out, "OK") {
+		t.Fatalf("persist: out=%q code=%d", out, code)
+	}
+	out, _, code = runCLI(t, addr, "ttl", "tk")
+	if code != 0 || strings.TrimSpace(out) != "-1" {
+		t.Fatalf("ttl after persist: out=%q code=%d", out, code)
+	}
+	// Scan.
+	if _, _, code := runCLI(t, addr, "set", "scan-a", "1"); code != 0 {
+		t.Fatalf("seed scan-a")
+	}
+	if _, _, code := runCLI(t, addr, "set", "scan-b", "1"); code != 0 {
+		t.Fatalf("seed scan-b")
+	}
+	out, _, code = runCLI(t, addr, "scan", "scan-")
+	if code != 0 || !strings.Contains(out, "scan-a") || !strings.Contains(out, "scan-b") {
+		t.Fatalf("scan: out=%q code=%d", out, code)
+	}
+}

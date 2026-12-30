@@ -177,7 +177,11 @@ func runDaemon(parent context.Context, cfg daemonConfig, stderr io.Writer, onRel
 	}
 
 	st.SetTombstoneGCInterval(tombstoneGC)
-	srv := tcp.NewServer(tcp.ServerConfig{NodeID: cfg.NodeID, Port: netport.Port(cfg.Port), AdvertiseHost: selfHost, VNodes: cfg.VNodes, Store: st})
+	srv := tcp.NewServer(tcp.ServerConfig{
+		NodeID: cfg.NodeID, Port: netport.Port(cfg.Port), AdvertiseHost: selfHost, VNodes: cfg.VNodes,
+		MaxFrameBytes: uint32(cfg.MaxFrameBytes), MaxKeyBytes: uint32(cfg.MaxKeyBytes), MaxValueBytes: uint32(cfg.MaxValueBytes), Store: st,
+	})
+
 	srv.SetLogger(&logger)
 	logger.Info().Str("node", cfg.NodeID).Str("bind", cfg.BindHost).Str("advertise_host", selfHost).Int("port", cfg.Port).Dur("tombstone_gc", tombstoneGC).Msg("starting")
 	srv.SetGossipRPCTimeout(gossipTimeout)

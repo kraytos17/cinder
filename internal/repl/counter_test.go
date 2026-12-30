@@ -33,8 +33,9 @@ func TestReplicateCounterFansOut(t *testing.T) {
 	})
 }
 
-// Failed counter sends still queue no hints; AE repairs the drop.
-func TestReplicateCounterFailureNoHints(t *testing.T) {
+// Failed counter sends queue an in-memory hint; once the replica
+// heals, ReplayHints delivers the merge.
+func TestReplicateCounterFailureHintsAndReplays(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ft := testkit.NewStores("n1", "n2")
 		ft.Fail["n2"] = true
@@ -42,11 +43,22 @@ func TestReplicateCounterFailureNoHints(t *testing.T) {
 		m := NewManager(Config{Local: local, Self: "n1", Clock: nil, Transport: ft})
 		m.ReplicateCounter("k", []byte("state"), []string{"n2"}, 0, 0)
 		synctest.Wait()
-		if got := m.HintCount(); got != 0 {
-			t.Fatalf("hints = %d, want 0", got)
+		if got := m.HintCount(); got != 1 {
+			t.Fatalf("hints = %d, want 1", got)
 		}
 		if got := m.HintsDropped(); got != 0 {
 			t.Fatalf("dropped = %d, want 0", got)
+		}
+		before := ft.SendCount("n2")
+		delete(ft.Fail, "n2")
+		if n := m.ReplayHints(); n != 1 {
+			t.Fatalf("replayed = %d, want 1", n)
+		}
+		if got := ft.SendCount("n2"); got != before+1 {
+			t.Fatalf("sends to n2 = %d, want %d after replay", got, before+1)
+		}
+		if got := m.HintCount(); got != 0 {
+			t.Fatalf("hints after replay = %d, want 0", got)
 		}
 	})
 }

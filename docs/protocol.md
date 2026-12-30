@@ -127,6 +127,15 @@ the former on writes, replication uses the latter.
 | 20 | `COUNTER_ANTI_ENTROPY` | internal counter repair; request/response `value` uses a bounded `CAE1` bundle of `[key, PN-Counter state]` entries |
 | 21 | `ADMIN_DRAIN` | request: empty (progress query) or JSON `{"timeout_ms": N}` to start; response: JSON `{"state": "idle|draining|drained|timed-out", "remaining_keys": N}`. Added after the v6 freeze; servers that predate it reject the frame at parse time. See [Graceful Drain](#graceful-drain) |
 | 22 | `COUNTER_ADJUST_RESULT` | same request body as opcode 17; on success response `value` is the signed post-adjust `int64` encoded as 8 big-endian bytes. Opcode 17 remains bodyless. |
+| 23 | `HELLO` | request: empty; response `value` = `[protocol_version u8][features u64BE][max_frame u32BE][node_id][cluster_fingerprint]` (length-prefixed strings). Capability negotiation for the additive opcodes below; pre-Phase-6 servers reject the frame at parse time |
+| 24 | `MULTI_GET` | `value` = key list (`[u32BE len][key]` repeated); response `value` = `[u32BE count]` then per key `[status u8][u32BE len][value]`; `NotReady` items carry the owner id as value |
+| 25 | `MULTI_SET` | `value` = entry list (`[u32BE klen][key][u32BE vlen][value]` repeated), `ttl_ms` applies to all; response `value` = `[u32BE count][status u8...]` per key |
+| 26 | `MULTI_DEL` | `value` = key list as opcode 24; response `value` = status list as opcode 25 |
+| 27 | `SET_IF_VERSION` | conditional write: lands only when the current stamp equals `version`/`writer_node_hash` (both zero = only-if-absent); success response carries the new stamp, mismatch is `PreconditionFailed`. Owner-serialized against other CAS ops |
+| 28 | `EXPIRE` | `key` + `ttl_ms` > 0; sets expiry on a live key (replicates as a write); `NotFound` when absent |
+| 29 | `TTL` | response `value` = remaining TTL as signed ms in 8 big-endian bytes (`-1` = no expiry); `NotFound` when absent |
+| 30 | `PERSIST` | clears a live key's TTL; `NotFound` when absent |
+| 31 | `SCAN` | node-local page: `key` = cursor (empty = start), `value` = `[u32BE prefixLen][prefix][u32BE limit]`; response `value` = `[u32BE cursorLen][cursor][u32BE count]` then `[u32BE len][key]` repeated; empty cursor = exhausted |
 
 Counter opcodes (17–20, 22) reject `ttl_ms`, `expires_at_ms`, `tombstone`,
 `version`, and `writer_node_hash` at parse time with `InvalidArgument`:
@@ -187,6 +196,7 @@ from "absent". Plain `GET` on a tombstone returns `NotFound`.
 | 8 | `NotReady` | Node not ready; body may carry `"moved to <node-id>[@<host>:<port>]"` |
 | 9 | `PermissionDenied` | Auth failed — missing or invalid `auth_token` for the configured opcode class |
 | 10 | `CorruptData` | Persisted data failed validation — bad snapshot magic/version or truncated snapshot entry |
+| 11 | `PreconditionFailed` | Conditional write mismatch (`SET_IF_VERSION` expected stamp differs) |
 
 `NotReady` covers two distinct cases: ownership redirects (value field carries
 `"moved to <node-id>"`, with `@<host>:<port>` appended when the server knows a

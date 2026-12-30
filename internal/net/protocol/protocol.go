@@ -72,7 +72,7 @@ const (
 	RespFlagTombstone   ResponseFlags = 1 << 4
 )
 
-// Opcode is a v6 request opcode (1-22). Response frames always carry 0x00.
+// Opcode is a v6 request opcode (1-31). Response frames always carry 0x00.
 type Opcode uint8
 
 // Request opcodes for the v6 protocol. The wire numbers are stable; opcode
@@ -106,7 +106,22 @@ const (
 	// OpCounterAdjust. It returns the exact post-adjust value in the response
 	// body and is additive, preserving opcode 17's frozen response semantics.
 	OpCounterAdjustResult Opcode = 22
+	// Additive v6 opcodes (Phase 6): older servers reject these frames
+	// at decode time, so clients must gate them on the OpHello feature
+	// bits (see features.go) and fall back to the legacy opcodes.
+	OpHello        Opcode = 23
+	OpMultiGet     Opcode = 24
+	OpMultiSet     Opcode = 25
+	OpMultiDel     Opcode = 26
+	OpSetIfVersion Opcode = 27
+	OpExpire       Opcode = 28
+	OpTTL          Opcode = 29
+	OpPersist      Opcode = 30
+	OpScan         Opcode = 31
 )
+
+// OpMax is the highest assigned opcode.
+const OpMax = OpScan
 
 // String returns the stable uppercase name used in logs and diagnostics.
 func (o Opcode) String() string {
@@ -147,6 +162,24 @@ func (o Opcode) String() string {
 		return "ADMIN_DRAIN"
 	case OpCounterAdjustResult:
 		return "COUNTER_ADJUST_RESULT"
+	case OpHello:
+		return "HELLO"
+	case OpMultiGet:
+		return "MULTI_GET"
+	case OpMultiSet:
+		return "MULTI_SET"
+	case OpMultiDel:
+		return "MULTI_DEL"
+	case OpSetIfVersion:
+		return "SET_IF_VERSION"
+	case OpExpire:
+		return "EXPIRE"
+	case OpTTL:
+		return "TTL"
+	case OpPersist:
+		return "PERSIST"
+	case OpScan:
+		return "SCAN"
 	case OpCounterAdjust:
 		return "COUNTER_ADJUST"
 	case OpCounterMerge:
@@ -160,7 +193,7 @@ func (o Opcode) String() string {
 	}
 }
 
-// Status is a v6 response status code (0-10).
+// Status is a v6 response status code (0-11).
 type Status uint8
 
 // Response status codes for the v6 binary protocol. Members are
@@ -177,6 +210,8 @@ const (
 	StatusNotReady         Status = 8
 	StatusPermissionDenied Status = 9
 	StatusCorruptData      Status = 10
+	// StatusPreconditionFailed reports a conditional-write mismatch
+	StatusPreconditionFailed Status = 11
 )
 
 // String returns the stable status name used in logs and test failures.
@@ -204,6 +239,8 @@ func (s Status) String() string {
 		return "PermissionDenied"
 	case StatusCorruptData:
 		return "CorruptData"
+	case StatusPreconditionFailed:
+		return "PreconditionFailed"
 	default:
 		return fmt.Sprintf("UNKNOWN(%d)", uint8(s))
 	}
@@ -434,7 +471,7 @@ func DecodeRequest(header, payload []byte) (DecodedRequest, error) {
 	if err != nil {
 		return out, err
 	}
-	if rawOpcode < OpGet || rawOpcode > OpCounterAdjustResult {
+	if rawOpcode < OpGet || rawOpcode > OpMax {
 		return out, errInvalid("unknown opcode")
 	}
 

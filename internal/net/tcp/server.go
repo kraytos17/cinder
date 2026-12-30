@@ -19,6 +19,7 @@ import (
 	"github.com/kraytos17/cinder/internal/hashring"
 	"github.com/kraytos17/cinder/internal/log"
 	"github.com/kraytos17/cinder/internal/metrics"
+	"github.com/kraytos17/cinder/internal/net/protocol"
 	"github.com/kraytos17/cinder/internal/netport"
 	"github.com/kraytos17/cinder/internal/persist"
 	"github.com/kraytos17/cinder/internal/repl"
@@ -137,6 +138,11 @@ type Server struct {
 	peers  []Peer
 	vnodes int
 
+	// Size limits, resolved once in NewServer.
+	maxFrameBytes uint32
+	maxKeyBytes   uint32
+	maxValueBytes uint32
+
 	aeMu       sync.RWMutex
 	ae         *ae.Manager
 	aeInterval time.Duration
@@ -175,6 +181,9 @@ type Server struct {
 	repl   *repl.Manager
 	rf     hashring.ReplicaCount
 	mode   repl.Mode
+	// casMu serializes conditional writes at this owner so the
+	// check-and-set sequence is atomic against other CAS ops.
+	casMu sync.Mutex
 	// rebalanceRF remembers the RF ConfigureRebalance was given, for
 	// the cluster fingerprint when replication is not configured
 	// (RF=1 clusters). clusterFP holds the published fingerprint
@@ -246,6 +255,12 @@ type ServerConfig struct {
 	Port          netport.Port
 	AdvertiseHost string
 	VNodes        int
+	// MaxFrameBytes caps one frame's payload (0 = 1 MiB default;
+	// clamped to the protocol ceiling). MaxKeyBytes/MaxValueBytes cap
+	// decoded key/value sizes (0 = no cap beyond the frame size).
+	MaxFrameBytes uint32
+	MaxKeyBytes   uint32
+	MaxValueBytes uint32
 	Store         *store.Store
 	Clock         store.Clock
 	ClockNow      func() time.Time
@@ -269,6 +284,14 @@ func NewServer(cfg ServerConfig) *Server {
 		vnodes = hashring.DefaultVNodes
 	}
 
+	maxFrameBytes := cfg.MaxFrameBytes
+	if maxFrameBytes == 0 {
+		maxFrameBytes = connBufferSize - protocol.FrameHeaderSize
+	}
+	if maxFrameBytes > protocol.MaxPayloadSize {
+		maxFrameBytes = protocol.MaxPayloadSize
+	}
+
 	// The counter store starts with one quarter of the LWW capacity. Its
 	// shard count is clamped to at least one, including for zero capacity.
 	counterCap := cfg.Store.Capacity() / 4
@@ -280,6 +303,9 @@ func NewServer(cfg ServerConfig) *Server {
 		port:           cfg.Port,
 		advertiseHost:  cfg.AdvertiseHost,
 		vnodes:         vnodes,
+		maxFrameBytes:  maxFrameBytes,
+		maxKeyBytes:    cfg.MaxKeyBytes,
+		maxValueBytes:  cfg.MaxValueBytes,
 		clock:          clock,
 		clockNow:       clockNow,
 		conns:          make(map[net.Conn]struct{}),

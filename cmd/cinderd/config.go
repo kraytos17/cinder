@@ -59,6 +59,9 @@ type daemonConfig struct {
 	configFile            string
 	ShutdownTimeoutMs     int    `json:"shutdown-timeout-ms"`
 	MaxConnections        int    `json:"max-connections"`
+	MaxFrameBytes         int    `json:"max-frame-bytes"`
+	MaxKeyBytes           int    `json:"max-key-bytes"`
+	MaxValueBytes         int    `json:"max-value-bytes"`
 	FsyncPolicy           string `json:"fsync"`
 	nodeIDExplicit        bool   `json:"-"`
 	VerifyDataDir         string `json:"-"`
@@ -73,7 +76,7 @@ func defaultDaemonConfig() daemonConfig {
 		MetricsBind: "127.0.0.1", SnapshotIntervalS: 60, MaxWALBytes: 64 << 20,
 		MaxWALEntries: 10000, RPCTimeoutMs: 5000, AEFetchBytes: 1 << 20,
 		EvictionPolicy: "lru", LogLevel: "info", ShutdownTimeoutMs: 10000, FsyncPolicy: "none",
-		TLSMinVersion: "1.2", MaxConnections: 10000,
+		TLSMinVersion: "1.2", MaxConnections: 10000, MaxFrameBytes: 1 << 20,
 	}
 }
 
@@ -124,6 +127,9 @@ func (cfg daemonConfig) flags() []cli.Flag {
 		&cli.IntFlag{Name: "tombstone-gc-ms", Value: cfg.TombstoneGCMS, Usage: "delete-marker GC grace in milliseconds (0 = default 24h)"},
 		&cli.IntFlag{Name: "shutdown-timeout-ms", Value: 10000, Usage: "graceful shutdown deadline in milliseconds"},
 		&cli.IntFlag{Name: "max-connections", Value: cfg.MaxConnections, Usage: "maximum concurrent client connections"},
+		&cli.IntFlag{Name: "max-frame-bytes", Value: cfg.MaxFrameBytes, Usage: "max frame payload bytes (oversize frames are refused by header)"},
+		&cli.IntFlag{Name: "max-key-bytes", Value: cfg.MaxKeyBytes, Usage: "max key bytes (0 = no cap beyond frame size)"},
+		&cli.IntFlag{Name: "max-value-bytes", Value: cfg.MaxValueBytes, Usage: "max value bytes (0 = no cap beyond frame size)"},
 		&cli.StringFlag{Name: "eviction-policy", Value: cfg.EvictionPolicy, Usage: "eviction policy: lru|lfu"},
 		&cli.StringFlag{Name: "log-level", Value: cfg.LogLevel, Usage: "log level: trace|debug|info|warn|error"},
 		&cli.StringFlag{Name: "config", Value: cfg.configFile, Usage: "JSON config file (flags override file values)"},
@@ -133,6 +139,19 @@ func (cfg daemonConfig) flags() []cli.Flag {
 
 func readDaemonConfig(cmd *cli.Command) daemonConfig {
 	return readDaemonConfigWithBase(cmd, defaultDaemonConfig())
+}
+
+// applySizeLimitFlags folds the three size-limit flags into cfg.
+func applySizeLimitFlags(cmd *cli.Command, cfg *daemonConfig) {
+	if cmd.IsSet("max-frame-bytes") {
+		cfg.MaxFrameBytes = cmd.Int("max-frame-bytes")
+	}
+	if cmd.IsSet("max-key-bytes") {
+		cfg.MaxKeyBytes = cmd.Int("max-key-bytes")
+	}
+	if cmd.IsSet("max-value-bytes") {
+		cfg.MaxValueBytes = cmd.Int("max-value-bytes")
+	}
 }
 
 // readDaemonConfigWithBase resolves the effective config: base supplies
@@ -277,6 +296,8 @@ func readDaemonConfigWithBase(cmd *cli.Command, base daemonConfig) daemonConfig 
 	if cmd.IsSet("max-connections") {
 		cfg.MaxConnections = cmd.Int("max-connections")
 	}
+
+	applySizeLimitFlags(cmd, &cfg)
 	if cmd.IsSet("eviction-policy") {
 		cfg.EvictionPolicy = cmd.String("eviction-policy")
 	}
