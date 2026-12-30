@@ -270,7 +270,10 @@ func (s *Server) ConfigureCluster(peers []Peer) error {
 		return err
 	}
 
-	now := time.Now
+	// Cluster subsystems share the server clock so membership timing
+	// (absence/outage tracking included) agrees with store expiry
+	// under injected clocks in tests and sims.
+	now := s.clockNow
 	s.ringMu.Lock()
 	s.ring = ring
 	s.peers = append([]Peer(nil), peers...)

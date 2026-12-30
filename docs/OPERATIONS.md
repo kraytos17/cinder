@@ -18,25 +18,27 @@ resurrect a deleted value.
 5. Wait for membership to mark it alive and let normal rebalance/anti-entropy
    repopulate it from current replicas.
 
-The TCP server rejects authenticated anti-entropy requests (digest, refinement,
-and sync) from a peer whose
-membership `JoinedAt` is older than this local tombstone grace, and increments
-`cinder_tombstone_resurrection_blocked_total`. The comparison is based on
-membership age, not durable proof of the peer's outage duration. This is a
-safety fence, not an automatic repair: the peer may continue to serve traffic,
-but its AE data is not trusted. Wipe/bootstrap it as above before relying on it
-as a replica.
+Membership tracks each member's real absence: leaving `Alive` stamps the
+departure, and the revive that follows measures the outage. When that outage
+exceeds this node's tombstone grace, the member is bootstrap-required and
+the server refuses its writes and read votes — `REPLICATE`, `HINT`,
+anti-entropy sync, counter merge/anti-entropy, and `GET_VERSIONED` — with
+`NotReady`, incrementing `cinder_tombstone_resurrection_blocked_total`.
+Local anti-entropy rounds also skip it as a partner. Digest requests still
+pass, so the member can pull a resync rather than push stale state; inbound
+rebalance migration from healthy members repopulates it the same way.
 
-`JoinedAt` is the current membership record's transition-to-Alive time, not a
-durable per-node last-seen record. It is reset when a node is newly discovered
-or marked alive again after suspicion/death. Consequently the fence can reject
-an old membership record, but cannot prove the exact duration of every outage;
-a reset may make an over-age disk appear newly joined. Keep node IDs stable, do
-not manually force a stale node to `Alive`, and use wipe/bootstrap whenever
-outage duration is uncertain. Set `--tombstone-gc-ms` consistently across
-replicas and above the maximum supported outage when that recovery window is
-required. The TCP tombstone fence protects anti-entropy; it does not establish
-that every other service path or client request from an old disk is harmless.
+The flag is derived, not latched: it clears when the member next rejoins
+after a restart whose preceding absence was within grace — the wipe-and-
+restart above is exactly that signal. Two limits remain. Absence is tracked
+in this process's membership table, so it needs the member's departure and
+revive to be observed here; a member first discovered long after an outage
+(cluster-wide restart, fresh table) is not flagged. And the fence keys on
+the authenticated node identity, so it requires `--shared-secret`;
+unauthenticated clusters cannot attribute senders. Set
+`--tombstone-gc-ms` consistently across replicas and above the maximum
+supported outage when that recovery window is required, and wipe/bootstrap
+whenever outage duration is uncertain.
 
 Verification evidence: `internal/net/tcp/tombstone_resurrection_test.go`
 reproduces resurrection after tombstone GC and checks the anti-entropy fence;

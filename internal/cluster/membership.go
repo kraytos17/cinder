@@ -60,6 +60,14 @@ type NodeInfo struct {
 	// from its probe replies. Local-only like JoinedAt: it never rides
 	// the gossip wire format, whose node entries are frozen.
 	ConfigFP string
+	// AbsentSince is when the member last left Alive (suspect/dead),
+	// local-only; zero while present. LastOutage is the absence
+	// duration measured at its most recent revive. Together they
+	// drive BootstrapRequired: a member returning after an outage
+	// longer than the tombstone grace may carry pre-delete values
+	// whose tombstones peers have already collected.
+	AbsentSince time.Time
+	LastOutage  time.Duration
 }
 
 var nopLogger = log.Nop()
@@ -232,6 +240,7 @@ func (t *MembershipTable) applyRumorLocked(rumor NodeInfo) bool {
 	} else {
 		newerIncarnation := rumor.Incarnation > local.Incarnation
 		changed = local.State != rumor.State || local.Incarnation != rumor.Incarnation
+		t.noteTransitionLocked(local, rumor.State)
 		local.State = rumor.State
 		local.Incarnation = rumor.Incarnation
 		if newerIncarnation || local.Host == "" {
@@ -303,6 +312,45 @@ func (t *MembershipTable) refuteLocked(rumor NodeInfo) bool {
 	return changed
 }
 
+// noteTransitionLocked records absence bookkeeping for a state change
+// to newState. Caller holds t.mu and assigns the new state afterwards.
+// Leaving is presence (draining members keep serving), so it clears
+// any absence instead of starting one.
+func (t *MembershipTable) noteTransitionLocked(n *NodeInfo, newState NodeState) {
+	if newState == Leaving {
+		n.AbsentSince = time.Time{}
+		return
+	}
+	if n.State == Alive && (newState == Suspect || newState == Dead) && n.AbsentSince.IsZero() {
+		n.AbsentSince = t.clock()
+	}
+	if n.State != Alive && newState == Alive {
+		if n.AbsentSince.IsZero() {
+			n.LastOutage = 0
+		} else {
+			n.LastOutage = t.clock().Sub(n.AbsentSince)
+		}
+		n.AbsentSince = time.Time{}
+	}
+}
+
+// BootstrapRequired reports whether id's most recent absence exceeded
+// grace: it revived carrying whatever its store held before it left,
+// which may predate tombstones already collected elsewhere. Its
+// pushes (AE syncs, replication, votes) are refused until it rejoins
+// after a restart with a shorter absence. A member that never left,
+// or was unknown at departure, is never flagged.
+func (t *MembershipTable) BootstrapRequired(id string, grace time.Duration) bool {
+	if grace <= 0 {
+		return false
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n, ok := t.nodes[id]
+	return ok && n.LastOutage > grace
+}
+
 // MarkSuspect flags id suspect (never from Dead or Leaving; idempotent).
 // Leaving is sticky: the failure detector skips draining members, and a
 // suspicion must not erase the operator's drain intent.
@@ -314,6 +362,7 @@ func (t *MembershipTable) MarkSuspect(id string) {
 		return
 	}
 
+	t.noteTransitionLocked(n, Suspect)
 	n.State = Suspect
 	t.mu.Unlock()
 	obs.IfPresent(&t.met, func(m *metrics.Collector) { m.SuspectMarked.Add(1) })
@@ -329,6 +378,7 @@ func (t *MembershipTable) MarkDead(id string) {
 		return
 	}
 
+	t.noteTransitionLocked(n, Dead)
 	n.State = Dead
 	t.mu.Unlock()
 	obs.IfPresent(&t.met, func(m *metrics.Collector) { m.DeadMarked.Add(1) })
@@ -348,6 +398,7 @@ func (t *MembershipTable) MarkLeaving(id string) {
 		return
 	}
 
+	t.noteTransitionLocked(n, Leaving)
 	n.State = Leaving
 	t.mu.Unlock()
 	t.fire()
@@ -371,6 +422,7 @@ func (t *MembershipTable) MarkAlive(id string, incarnation uint64) {
 		n.JoinedAt = t.clock()
 	}
 
+	t.noteTransitionLocked(n, Alive)
 	n.State = Alive
 	n.Incarnation = incarnation
 	t.mu.Unlock()

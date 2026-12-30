@@ -137,10 +137,6 @@ func (s *Server) handleAntiEntropy(req protocol.Request) protocol.Response {
 		// Anti-entropy is not configured on this server.
 		return protocol.Response{Status: protocol.StatusOK}
 	}
-	if req.AuthenticatedNode != "" && s.aePeerRequiresBootstrap(req.AuthenticatedNode) {
-		s.met.TombstoneResurrectionBlocked.Add(1)
-		return protocol.Response{Status: protocol.StatusNotReady}
-	}
 	if req.Opcode == protocol.OpAntiEntropyDigest {
 		if string(req.Key) == ae.RefinementKey {
 			st, val := mgr.OnBucketRefinement(req.Value)
@@ -155,19 +151,27 @@ func (s *Server) handleAntiEntropy(req protocol.Request) protocol.Response {
 	return protocol.Response{Status: st, Value: val, HasValue: val != nil}
 }
 
-func (s *Server) aePeerRequiresBootstrap(peer string) bool {
+// peerRequiresBootstrap reports whether peer revived after an absence
+// longer than this node's tombstone grace, so its writes and votes
+// are refused (see the dispatch fence). Unauthenticated senders
+// (peer == "") cannot be attributed and are never fenced.
+func (s *Server) peerRequiresBootstrap(peer string) bool {
+	if peer == "" {
+		return false
+	}
+
+	grace := s.store.TombstoneGCInterval()
+	if grace <= 0 {
+		return false
+	}
+
 	s.ringMu.RLock()
 	table := s.table
 	s.ringMu.RUnlock()
 	if table == nil {
 		return false
 	}
-
-	info, ok := table.Get(peer)
-	if !ok || info.JoinedAt.IsZero() {
-		return false
-	}
-	return s.store.TombstoneGCInterval() > 0 && s.clockNow().Sub(info.JoinedAt) > s.store.TombstoneGCInterval()
+	return table.BootstrapRequired(peer, grace)
 }
 
 // handleCounterAntiEntropy serves one CRDT repair round against a replica

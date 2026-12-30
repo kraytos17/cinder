@@ -337,6 +337,7 @@ func (s *Server) ConfigureAntiEntropy(numBuckets uint32, fetchBytes int) {
 	})
 
 	m.SetCounterStore(s.counters)
+	m.SetBlockedPeerFunc(s.peerRequiresBootstrap)
 	m.SetMetrics(s.met)
 	m.SetLogger(s.log())
 	s.aeMu.Lock()

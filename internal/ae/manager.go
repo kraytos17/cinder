@@ -66,6 +66,12 @@ type Manager struct {
 	counters   CounterStore
 	counterMu  sync.Mutex
 	counterCur string
+
+	// blockedPeer, when set, excludes partners from initiator rounds:
+	// a partner revived after an over-grace absence must not be
+	// pulled from (its replies would reintroduce collected deletes).
+	// Guarded by mu; nil blocks nobody.
+	blockedPeer func(peer string) bool
 }
 
 // CounterStore is the subset of *counter.Store the AE manager needs.
@@ -78,6 +84,14 @@ type CounterStore interface {
 	Merge(key string, remote PNCounter) error
 	Size() int
 	CapacityBytes() uint64
+}
+
+// SetBlockedPeerFunc installs the initiator-side partner exclusion
+// (see blockedPeer). Nil clears it.
+func (m *Manager) SetBlockedPeerFunc(fn func(peer string) bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.blockedPeer = fn
 }
 
 // SetCounterStore wires the CRDT counter store. Nil disables counter
@@ -400,6 +414,16 @@ func (m *Manager) PickPartner(replicaFactor hashring.ReplicaCount) (string, bool
 		m.refreshPartnersLocked(replicaFactor)
 	}
 	if len(m.partners) == 0 {
+		return "", false
+	}
+	if m.blockedPeer != nil {
+		for range m.partners {
+			p := m.partners[m.partnerIdx%len(m.partners)]
+			m.partnerIdx++
+			if !m.blockedPeer(p) {
+				return p, true
+			}
+		}
 		return "", false
 	}
 

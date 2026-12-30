@@ -478,6 +478,23 @@ func (s *Server) dispatchInner(req protocol.Request, authToken []byte) protocol.
 		}
 		return protocol.Response{Status: protocol.StatusPermissionDenied}
 	}
+	// Tombstone-resurrection fence: a member that revived after an
+	// absence longer than this node's tombstone grace may carry
+	// pre-delete values whose tombstones have been collected here.
+	// Its pushes and read votes are refused (NotReady) until it
+	// rejoins after a restart; digest requests still pass, so it can
+	// pull a resync instead of pushing stale state.
+	switch req.Opcode {
+	case protocol.OpReplicate, protocol.OpHint, protocol.OpAntiEntropySync,
+		protocol.OpCounterMerge, protocol.OpCounterAntiEntropy, protocol.OpGetVersioned:
+		if s.peerRequiresBootstrap(req.AuthenticatedNode) {
+			s.met.TombstoneResurrectionBlocked.Add(1)
+			return protocol.Response{Status: protocol.StatusNotReady}
+		}
+	default:
+		// All other opcodes are assists or reads the flagged member
+		// may still perform (digest pull, gossip, probes).
+	}
 	switch req.Opcode {
 	case protocol.OpPing:
 		// The reply value carries this node's cluster config
