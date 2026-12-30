@@ -23,18 +23,24 @@ rotation requires a coordinated restart.
   `--tls-server-name` or falls back to `--host` (DNS SAN or IP SAN via
   `VerifyOptions.DNSName`). Pass `--tls-verify-hostnames=false` only for
   testing; inter-node replication still uses chain-only verification.
-- A client secret requires TLS at configure time; node tokens work without
-  TLS but are replayable within their window, so run shared-secret
-  clusters over TLS.
+- Any secret requires TLS at configure time. Node tokens carry no nonce,
+  so a captured token is replayable until its window closes (under 50s;
+  see below) — TLS is what keeps capture out of reach, which is why
+  `--shared-secret` without `--tls` is refused rather than warned about.
 
 ## Authentication
 
 - Node traffic (`REPLICATE`, `HINT`, `GOSSIP`, `ANTI_ENTROPY_*`,
   `COUNTER_MERGE`, `COUNTER_ANTI_ENTROPY`) requires a time-windowed node
   token: `HMAC-SHA256(shared_secret, node_id + ":" + unix_seconds/10)`,
-  accepted for the current bucket plus prior buckets covering 30s and one
-  boundary bucket. Receivers accept tokens minted by any alive peer, not
-  just themselves.
+  accepted for the current 10s bucket plus prior buckets covering 30s and
+  one boundary bucket (replay bound: under 50s from mint, pinned by
+  `TestNodeTokenWindowEdges`). The token is sender-bound but has no
+  nonce or single-use consumed set, so anyone holding a captured token
+  can replay it inside that bound; the `--tls` requirement on
+  `--shared-secret` confines capture to endpoints that already hold the
+  secret. Receivers accept tokens minted by any alive peer, not just
+  themselves.
 - Client traffic (`GET`, `SET`, `DEL`, `COUNTER_*`) and read-only admin
   (`ADMIN_INFO`, `ADMIN_CLUSTER`, `ADMIN_RING`) require the static client
   token `HMAC-SHA256(secret, "cinder-client-v1")` when any client secret

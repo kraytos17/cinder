@@ -617,7 +617,7 @@ gossip starts.
 | `--tls` | `false` | Enable TLS encryption (requires `--tls-cert` + `--tls-key`) |
 | `--tls-cert` / `--tls-key` | (empty) | PEM certificate chain / private key |
 | `--tls-ca` | (empty) | CA for peer verification (chain-only, like asio `verify_peer`) |
-| `--shared-secret` | (empty) | Node auth secret (or `CINDER_SHARED_SECRET`); replication opcodes require a token minted with it |
+| `--shared-secret` | (empty) | Node auth secret (or `CINDER_SHARED_SECRET`); replication opcodes require a token minted with it; requires `--tls` |
 | `--client-shared-secret` | (empty) | Client auth secret (or `CINDER_CLIENT_SECRET`); client/admin opcodes and the gRPC bearer require it; requires `--tls` |
 | `--enable-persistence` | `false` | Enable WAL + snapshots |
 | `--data-dir` | (empty) | Directory for WAL, snapshots, and `hints.log` |
@@ -652,7 +652,9 @@ size trigger; rotation happens on compact).
 When `--tls` is enabled, the gRPC gateway also uses TLS with
 `--tls-cert`/`--tls-key`, regardless of whether a client secret is configured.
 If `--client-shared-secret` is set and gRPC is enabled, `--tls` is required;
-without a client secret, gRPC may remain plaintext when `--tls` is disabled.
+`--shared-secret` requires `--tls` unconditionally (node tokens are
+replayable inside their acceptance window). Without a client secret, gRPC
+may remain plaintext when `--tls` is disabled.
 
 ```bash
 # Three-node cluster in a minute (terminals 1–3); replace the example

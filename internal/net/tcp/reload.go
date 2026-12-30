@@ -131,6 +131,14 @@ func (s *Server) Reload(rc ReloadableConfig) ([]string, error) {
 		}
 		newCert = &cert
 	}
+	if rc.SharedSecret != "" || rc.SharedSecretPrev != "" {
+		s.tlsMu.RLock()
+		tlsCfg := s.tlsCfg
+		s.tlsMu.RUnlock()
+		if tlsCfg == nil {
+			return nil, errors.New("shared_secret requires TLS")
+		}
+	}
 	if rc.ClientSecret != "" || rc.ClientSecretPrev != "" || rc.AdminSecret != "" || rc.AdminSecretPrev != "" {
 		s.tlsMu.RLock()
 		tlsCfg := s.tlsCfg

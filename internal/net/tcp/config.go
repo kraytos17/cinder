@@ -168,14 +168,18 @@ func (s *Server) rotateTLSCertificate(certFile, keyFile string, cert tls.Certifi
 // static client token. Mutating admin opcodes additionally accept the
 // admin secret when one is configured (see ConfigureAdminSecret).
 // Empty secrets leave their corresponding traffic class
-// unauthenticated. A static client bearer requires TLS; configure TLS
-// before setting clientSecret. Node tokens can be used without TLS.
+// unauthenticated. Both secrets are replayable for their acceptance
+// window, so either one requires TLS; configure TLS before setting
+// either.
 func (s *Server) ConfigureSecrets(shared, clientSecret string) error {
-	if clientSecret != "" {
+	if shared != "" || clientSecret != "" {
 		s.tlsMu.RLock()
 		tlsCfg := s.tlsCfg
 		s.tlsMu.RUnlock()
 		if tlsCfg == nil {
+			if shared != "" {
+				return errors.New("tcp: shared secret requires TLS (replayable node token)")
+			}
 			return errors.New("tcp: client auth requires TLS (replayable bearer token)")
 		}
 	}
@@ -216,16 +220,19 @@ func (s *Server) ConfigureAdminSecret(adminSecret string) error {
 }
 
 // SetPreviousSecrets installs the previous-rotation bearers: during a
-// rotation each class accepts the current or the previous secret. Client
-// and admin previous bearers are replayable, so any non-empty one
-// requires TLS; the node previous needs none. Empty values verify
-// nothing. Call after ConfigureSecrets/ConfigureAdminSecret.
+// rotation each class accepts the current or the previous secret. All
+// previous bearers are replayable, so any non-empty one requires TLS.
+// Empty values verify nothing. Call after
+// ConfigureSecrets/ConfigureAdminSecret.
 func (s *Server) SetPreviousSecrets(sharedPrev, clientPrev, adminPrev string) error {
-	if clientPrev != "" || adminPrev != "" {
+	if sharedPrev != "" || clientPrev != "" || adminPrev != "" {
 		s.tlsMu.RLock()
 		tlsCfg := s.tlsCfg
 		s.tlsMu.RUnlock()
 		if tlsCfg == nil {
+			if sharedPrev != "" {
+				return errors.New("tcp: previous shared secret requires TLS (replayable node token)")
+			}
 			return errors.New("tcp: previous client/admin auth requires TLS (replayable bearer token)")
 		}
 	}

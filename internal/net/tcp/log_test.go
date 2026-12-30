@@ -21,6 +21,9 @@ func TestDispatchLogsCarryTraceIDs(t *testing.T) {
 	l := log.New(&buf, zerolog.DebugLevel)
 	srv := tcp.NewServer(tcp.ServerConfig{NodeID: "n1", Port: netport.Port(0), Store: store.NewLRUStore(1<<20, nil)})
 	srv.SetLogger(&l)
+	if err := srv.ConfigureTLS(fixturesDir(t)+"/server.pem", fixturesDir(t)+"/server-key.pem", ""); err != nil {
+		t.Fatal(err)
+	}
 	if err := srv.ConfigureSecrets("s3cret", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -76,6 +79,9 @@ func TestDenialLogSampling(t *testing.T) {
 	l := log.New(&buf, zerolog.WarnLevel)
 	srv := tcp.NewServer(tcp.ServerConfig{NodeID: "n1", Port: netport.Port(0), Store: store.NewLRUStore(1<<20, nil)})
 	srv.SetLogger(&l)
+	if err := srv.ConfigureTLS(fixturesDir(t)+"/server.pem", fixturesDir(t)+"/server-key.pem", ""); err != nil {
+		t.Fatal(err)
+	}
 	if err := srv.ConfigureSecrets("s3cret", ""); err != nil {
 		t.Fatal(err)
 	}

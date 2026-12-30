@@ -65,7 +65,9 @@ depending on which flags are set.
   propagates it. The decoder accepts the optional complete 16-byte trace tail
   and tolerates a truncated optional tail as described below. Do not use that
   tolerance as a mixed-version compatibility mechanism.
-- **`auth_token`** (32 bytes) — HMAC-SHA256 authentication token. When
+- **`auth_token`** (32 bytes) — HMAC-SHA256 authentication token. Both
+  secrets require TLS at configure time (node tokens are replayable
+  within their acceptance window). When
   `--shared-secret` is configured on the server, internal replication opcodes
   (REPLICATE, HINT, GOSSIP, ANTI_ENTROPY_*, COUNTER_MERGE, and
   COUNTER_ANTI_ENTROPY) must include a node token:

@@ -49,6 +49,9 @@ func TestMetricsDispatchCounts(t *testing.T) {
 	}
 	// Denied requests count as well (one increment per request): with a
 	// node secret set, an untokened replication opcode is denied.
+	if err := srv.ConfigureTLS(fixturesDir(t)+"/server.pem", fixturesDir(t)+"/server-key.pem", ""); err != nil {
+		t.Fatal(err)
+	}
 	if err := srv.ConfigureSecrets("s3cret", ""); err != nil {
 		t.Fatal(err)
 	}

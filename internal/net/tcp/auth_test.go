@@ -149,8 +149,8 @@ func TestAuthClientSecretRequiresTLS(t *testing.T) {
 	if err := srv.ConfigureSecrets("", "client-secret"); err == nil {
 		t.Fatal("client secret without TLS must fail closed")
 	}
-	if err := srv.ConfigureSecrets("shared-only", ""); err != nil {
-		t.Fatalf("node secret without TLS must be allowed: %v", err)
+	if err := srv.ConfigureSecrets("shared-only", ""); err == nil {
+		t.Fatal("shared secret without TLS must fail closed (replayable node token)")
 	}
 }
 
@@ -195,6 +195,10 @@ func TestAuthCrossNodeNodeTokens(t *testing.T) {
 		srv *tcp.Server
 		mgr *repl.Manager
 	}
+	tlsCfg, err := tlscfg.Client("", "", fixturesDir(t)+"/ca.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
 	nodes := map[string]*node{}
 	listeners := make([]net.Listener, 0, 2)
 	ports := map[string]int{}
@@ -219,10 +223,15 @@ func TestAuthCrossNodeNodeTokens(t *testing.T) {
 			t.Fatal(err)
 		}
 		srv.SetSuspectTimeout(time.Hour)
+		fx := fixturesDir(t)
+		if err := srv.ConfigureTLS(fx+"/server.pem", fx+"/server-key.pem", ""); err != nil {
+			t.Fatal(err)
+		}
 		if err := srv.ConfigureSecrets("shared-secret", ""); err != nil {
 			t.Fatal(err)
 		}
 		pool := client.NewPool(addrs, 5*time.Second)
+		pool.SetTLS(tlsCfg)
 		pool.SetSecrets(client.Secrets{NodeID: id, Shared: "shared-secret"})
 		mgr := repl.NewManager(repl.Config{Local: st, Self: id, Clock: nil, Transport: pool})
 		if err := srv.ConfigureReplication(2, repl.Async, mgr); err != nil {
@@ -239,7 +248,7 @@ func TestAuthCrossNodeNodeTokens(t *testing.T) {
 		if ringOwner(t, k) != "node1" {
 			addr = listeners[1].Addr().String()
 		}
-		d, err := client.Dial(addr, 5*time.Second)
+		d, err := client.DialTLS(addr, 5*time.Second, tlsCfg)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -538,8 +547,8 @@ func TestSetPreviousSecretsRequiresTLS(t *testing.T) {
 	if err := srv.SetPreviousSecrets("", "client-old", ""); err == nil {
 		t.Fatal("client previous secret without TLS must fail closed")
 	}
-	if err := srv.SetPreviousSecrets("shared-old", "", ""); err != nil {
-		t.Fatalf("node previous secret without TLS must be allowed: %v", err)
+	if err := srv.SetPreviousSecrets("shared-old", "", ""); err == nil {
+		t.Fatal("shared previous secret without TLS must fail closed (replayable node token)")
 	}
 }
 

@@ -39,6 +39,33 @@ func TestNodeTokenWindow(t *testing.T) {
 	}
 }
 
+// TestNodeTokenWindowEdges pins the exact replay bound: a token minted
+// in bucket B verifies while the verifier's bucket is B..B+4 (the 30s
+// window plus one boundary bucket), never for future buckets. This is
+// the exposure TLS confines: a captured token is replayable for under
+// 50 seconds, and only inside the encrypted channel.
+func TestNodeTokenWindowEdges(t *testing.T) {
+	at := time.Unix(1_700_000_000, 0) // exact 10s bucket start
+	tok := NodeToken("secret", "node1", at)
+	cases := []struct {
+		offset time.Duration
+		want   bool
+	}{
+		{0, true},
+		{39 * time.Second, true},
+		{40 * time.Second, true},
+		{49 * time.Second, true},
+		{50 * time.Second, false},
+		{120 * time.Second, false},
+		{-10 * time.Second, false}, // future-dated token
+	}
+	for _, tc := range cases {
+		if got := VerifyNodeToken("secret", "node1", tok, at.Add(tc.offset)); got != tc.want {
+			t.Errorf("offset %v: valid=%v, want %v", tc.offset, got, tc.want)
+		}
+	}
+}
+
 func TestNodeTokenWrongSecretNodeLength(t *testing.T) {
 	at := time.Now()
 	tok := NodeToken("secret-a", "node1", at)

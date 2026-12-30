@@ -62,6 +62,11 @@ func validateDaemonConfig(cfg daemonConfig) (validatedConfig, []error) {
 
 	out.gossipTimeout = gossipTimeout
 	fail(validateGRPCTLS(cfg.GRPCPort, cfg.TLS, cfg.ClientSecret, cfg.ClientAdminSecret, cfg.ClientSecretPrev, cfg.ClientAdminSecretPrev))
+	// Node tokens are replayable inside their acceptance window, so
+	// the shared secret (current or previous) requires TLS too.
+	if (cfg.SharedSecret != "" || cfg.SharedSecretPrev != "") && !cfg.TLS {
+		errs = append(errs, errors.New("--shared-secret requires --tls"))
+	}
 	// Inter-node pools present only a node token, never a client bearer:
 	// without --shared-secret every clustered probe and quorum read is
 	// denied. Client auth in a cluster therefore requires the node secret.

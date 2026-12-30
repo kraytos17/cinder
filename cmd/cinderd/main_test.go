@@ -86,6 +86,7 @@ func TestCinderdFlagValidation(t *testing.T) {
 		{name: "suspect exceeds probe", args: []string{"--suspect-timeout-ms", "1000"}, want: "greater than --ping-interval-ms"},
 		{name: "secret requires TLS for grpc", args: []string{"--grpc-port", "9000", "--client-shared-secret", "s"}, want: "requires --tls"},
 		{name: "admin secret requires TLS for grpc", args: []string{"--grpc-port", "9000", "--client-secret-admin", "a"}, want: "requires --tls"},
+		{name: "shared secret requires TLS", args: []string{"--shared-secret", "s"}, want: "--shared-secret requires --tls"},
 		{name: "cluster client secret requires shared secret", args: []string{"--tls", "--tls-cert", "c", "--tls-key", "k", "--node-id", "n1", "--peers", "n2@127.0.0.1:7001", "--client-shared-secret", "s"}, want: "requires --shared-secret"},
 		{name: "invalid replica count", args: []string{"--replication-factor", "33"}, want: "replication-factor"},
 		{name: "persistence needs directory", args: []string{"--enable-persistence"}, want: "--data-dir is required"},
